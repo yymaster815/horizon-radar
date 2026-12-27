@@ -195,18 +195,6 @@
       }
     },
     {
-      "id": "search-gdelt",
-      "name": "GDELT Global News Search",
-      "type": "gdelt",
-      "enabled": false,
-      "tags": ["search", "news", "global"],
-      "params": {
-        "query": "artificial intelligence",
-        "mode": "ArtList",
-        "max_records": 30
-      }
-    },
-    {
       "id": "x-ai-watch",
       "name": "X / Twitter AI Watchlist",
       "type": "twitter",
