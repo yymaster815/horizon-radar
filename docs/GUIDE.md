@@ -254,3 +254,33 @@ uv run radar export latest \
 > **关键原则记住这一句就够了**：
 > - `sources` 和 `presets` 开头的命令 = **永久修改配置文件**；
 > - `fetch / filter / items / extract / export` = **只管这一次，绝不动你的配置文件**。
+
+---
+
+## 六、可选增强：启用 X（Twitter）抓取（默认关闭，不强依赖）
+
+默认启用的所有源均**零注册、零 Key、免费开箱即用**。如果你希望把 X 上喜欢的博主也纳入抓取，可以在 `x-ai-watch` 中任选以下两种免费/可选模式：
+
+### 方式 1：Playwright + Cookie（0 费用，默认配置模式）
+
+1. 安装可选依赖与无头浏览器（平时默认 `uv sync` 不会安装，保持轻量）：
+   ```bash
+   uv sync --extra twitter
+   uv run playwright install chromium
+   ```
+2. 用浏览器登录 [x.com](https://x.com)（建议用小号），通过 Cookie 扩展导出 JSON，保存到本地 `data/x_cookies_1.json`（`data/` 已被 `.gitignore` 忽略，绝不会上传到 GitHub；支持放多个 `x_cookies_*.json` 自动轮询）。
+3. 更新你想盯的博主列表并启用：
+   ```bash
+   uv run radar sources update x-ai-watch --params '{"users": ["karpathy", "simonw"]}'
+   uv run radar sources enable x-ai-watch
+   ```
+   *(注：Playwright 模式只支持抓 `users` 博主主页，不支持 `keywords` 关键词搜索。)*
+
+### 方式 2：Apify 模式（注册送 $5/月免费额度，支持关键词搜索）
+
+如果想搜索 X 关键词或不想管理 Cookie，可注册 Apify 获取 `APIFY_TOKEN` 写入 `.env`，再切回 Apify 模式：
+```bash
+uv run radar sources update x-ai-watch --params '{"mode": "apify", "keywords": ["(\"AI agent\" OR MCP) min_faves:50"]}'
+uv run radar sources enable x-ai-watch
+```
+

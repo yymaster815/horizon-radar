@@ -7,7 +7,12 @@
       "name": "Hacker News Top",
       "type": "hackernews",
       "enabled": true,
-      "tags": ["community", "tech", "ai", "en"],
+      "tags": [
+        "community",
+        "tech",
+        "ai",
+        "en"
+      ],
       "params": {
         "fetch_top_stories": 20,
         "min_score": 100
@@ -18,7 +23,12 @@
       "name": "Telegram @zaihuapd",
       "type": "telegram",
       "enabled": true,
-      "tags": ["community", "ai", "tech", "cn"],
+      "tags": [
+        "community",
+        "ai",
+        "tech",
+        "cn"
+      ],
       "params": {
         "channel": "zaihuapd",
         "fetch_limit": 20
@@ -29,7 +39,12 @@
       "name": "Simon Willison",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-tools", "blog", "en"],
+      "tags": [
+        "ai",
+        "ai-tools",
+        "blog",
+        "en"
+      ],
       "params": {
         "url": "https://simonwillison.net/atom/everything/"
       }
@@ -39,10 +54,14 @@
       "name": "OpenAI News",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-labs", "official", "en"],
+      "tags": [
+        "ai",
+        "ai-labs",
+        "official",
+        "en"
+      ],
       "params": {
-        "url": "https://openai.com/news/rss.xml",
-        "content_extractor": "trafilatura"
+        "url": "https://openai.com/news/rss.xml"
       }
     },
     {
@@ -50,10 +69,14 @@
       "name": "Google DeepMind Blog",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-labs", "official", "en"],
+      "tags": [
+        "ai",
+        "ai-labs",
+        "official",
+        "en"
+      ],
       "params": {
-        "url": "https://deepmind.google/blog/rss.xml",
-        "content_extractor": "trafilatura"
+        "url": "https://deepmind.google/blog/rss.xml"
       }
     },
     {
@@ -61,10 +84,14 @@
       "name": "Hugging Face Blog",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-labs", "opensource", "en"],
+      "tags": [
+        "ai",
+        "ai-labs",
+        "opensource",
+        "en"
+      ],
       "params": {
-        "url": "https://huggingface.co/blog/feed.xml",
-        "content_extractor": "trafilatura"
+        "url": "https://huggingface.co/blog/feed.xml"
       }
     },
     {
@@ -72,7 +99,12 @@
       "name": "Latent Space",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-research", "engineering", "en"],
+      "tags": [
+        "ai",
+        "ai-research",
+        "engineering",
+        "en"
+      ],
       "params": {
         "url": "https://www.latent.space/feed"
       }
@@ -82,7 +114,11 @@
       "name": "Interconnects (Nathan Lambert)",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-research", "en"],
+      "tags": [
+        "ai",
+        "ai-research",
+        "en"
+      ],
       "params": {
         "url": "https://www.interconnects.ai/feed"
       }
@@ -92,7 +128,11 @@
       "name": "Import AI (Jack Clark)",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-research", "en"],
+      "tags": [
+        "ai",
+        "ai-research",
+        "en"
+      ],
       "params": {
         "url": "https://importai.substack.com/feed"
       }
@@ -102,7 +142,11 @@
       "name": "Ahead of AI (Sebastian Raschka)",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-research", "en"],
+      "tags": [
+        "ai",
+        "ai-research",
+        "en"
+      ],
       "params": {
         "url": "https://magazine.sebastianraschka.com/feed"
       }
@@ -112,10 +156,14 @@
       "name": "vLLM Blog",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-research", "inference", "en"],
+      "tags": [
+        "ai",
+        "ai-research",
+        "inference",
+        "en"
+      ],
       "params": {
-        "url": "https://vllm.ai/blog/rss.xml",
-        "content_extractor": "trafilatura"
+        "url": "https://vllm.ai/blog/rss.xml"
       }
     },
     {
@@ -123,10 +171,14 @@
       "name": "NVIDIA CUDA Technical Blog",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "hardware", "engineering", "en"],
+      "tags": [
+        "ai",
+        "hardware",
+        "engineering",
+        "en"
+      ],
       "params": {
-        "url": "https://developer.nvidia.com/blog/tag/cuda/feed/",
-        "content_extractor": "trafilatura"
+        "url": "https://developer.nvidia.com/blog/tag/cuda/feed/"
       }
     },
     {
@@ -134,10 +186,13 @@
       "name": "Sean Goedecke",
       "type": "rss",
       "enabled": true,
-      "tags": ["engineering", "blog", "en"],
+      "tags": [
+        "engineering",
+        "blog",
+        "en"
+      ],
       "params": {
-        "url": "https://www.seangoedecke.com/rss.xml",
-        "content_extractor": "trafilatura"
+        "url": "https://www.seangoedecke.com/rss.xml"
       }
     },
     {
@@ -145,10 +200,13 @@
       "name": "CNBC Finance",
       "type": "rss",
       "enabled": true,
-      "tags": ["finance", "news", "en"],
+      "tags": [
+        "finance",
+        "news",
+        "en"
+      ],
       "params": {
-        "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
-        "content_extractor": "trafilatura"
+        "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
       }
     },
     {
@@ -156,7 +214,11 @@
       "name": "AIHOT 日报",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-cn", "cn"],
+      "tags": [
+        "ai",
+        "ai-cn",
+        "cn"
+      ],
       "params": {
         "url": "https://aihot.news/feed/daily.xml"
       }
@@ -166,7 +228,11 @@
       "name": "量子位",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-cn", "cn"],
+      "tags": [
+        "ai",
+        "ai-cn",
+        "cn"
+      ],
       "params": {
         "url": "https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml"
       }
@@ -176,7 +242,11 @@
       "name": "新智元",
       "type": "rss",
       "enabled": true,
-      "tags": ["ai", "ai-cn", "cn"],
+      "tags": [
+        "ai",
+        "ai-cn",
+        "cn"
+      ],
       "params": {
         "url": "https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml"
       }
@@ -186,7 +256,11 @@
       "name": "Google News Search",
       "type": "google_news",
       "enabled": false,
-      "tags": ["search", "news", "en"],
+      "tags": [
+        "search",
+        "news",
+        "en"
+      ],
       "params": {
         "query": "artificial intelligence",
         "language": "en",
@@ -199,13 +273,24 @@
       "name": "X / Twitter AI Watchlist",
       "type": "twitter",
       "enabled": false,
-      "tags": ["x", "ai", "social", "requires-token"],
+      "tags": [
+        "x",
+        "ai",
+        "social",
+        "optional"
+      ],
       "params": {
-        "mode": "apify",
-        "users": ["karpathy", "ylecun", "simonw", "thsottiaux"],
-        "keywords": ["LLM", "AI agent", "OpenAI", "Anthropic"],
+        "mode": "playwright",
+        "users": [
+          "karpathy",
+          "ylecun",
+          "simonw",
+          "thsottiaux"
+        ],
+        "keywords": [],
         "fetch_limit": 10,
-        "fetch_reply_text": false
+        "cookie_dir": "data",
+        "cookie_file_pattern": "x_cookies_*.json"
       }
     }
   ]
