@@ -1,0 +1,34 @@
+[project]
+name = "horizon-radar"
+version = "0.2.0"
+description = "Zero-AI-inside multi-source reader and deterministic filter engine adapted from Thysrael/Horizon, built to be controlled by AI personal assistants via CLI and MCP."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11.5"
+dependencies = [
+    "horizon @ git+https://github.com/Thysrael/Horizon.git",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+radar = "radar_cli.main:main"
+radar-mcp = "radar_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["radar_core", "radar_cli", "radar_mcp"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = "-q"
+testpaths = ["tests"]

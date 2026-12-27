@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "presets": {
+    "ai-core": {
+      "description": "Core high-signal AI radar: Hacker News, official AI labs, top AI blogs, and Chinese AI feeds.",
+      "hours": 24,
+      "tags": ["ai"],
+      "exclude_sources": ["x-ai-watch"],
+      "default_filter": {
+        "sort_by": "published_at",
+        "sort_desc": true
+      }
+    },
+    "ai-labs": {
+      "description": "Official lab announcements and open-source model blogs (OpenAI, DeepMind, Hugging Face).",
+      "hours": 72,
+      "tags": ["ai-labs"],
+      "default_filter": {
+        "sort_by": "published_at",
+        "sort_desc": true
+      }
+    },
+    "ai-research": {
+      "description": "In-depth AI engineering and research newsletters/blogs.",
+      "hours": 72,
+      "tags": ["ai-research"],
+      "default_filter": {
+        "sort_by": "published_at",
+        "sort_desc": true
+      }
+    },
+    "ai-cn": {
+      "description": "Chinese AI news and fast community signals (Telegram @zaihuapd, AIHOT, 量子位, 新智元).",
+      "hours": 24,
+      "tags": ["cn"],
+      "default_filter": {
+        "sort_by": "published_at",
+        "sort_desc": true
+      }
+    },
+    "community": {
+      "description": "Community discussions with high signal (Hacker News + Telegram @zaihuapd).",
+      "hours": 24,
+      "sources": ["hn-top", "tg-zaihuapd"],
+      "default_filter": {
+        "sort_by": "score",
+        "sort_desc": true
+      }
+    },
+    "all-enabled": {
+      "description": "All currently enabled sources in config/sources.json.",
+      "hours": 24,
+      "default_filter": {
+        "sort_by": "published_at",
+        "sort_desc": true
+      }
+    }
+  }
+}
