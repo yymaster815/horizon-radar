@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Machine- and human-friendly CLI for horizon-radar (zero LLM calls).
+"""Horizon Radar 命令行入口（同时适合人类终端阅读与 AI 助理 `--json` 结构化调用）。
 
-Strictly separates:
-- Persistent catalog mutations (`radar sources ...`, `radar presets ...`)
-- One-off runtime operations (`radar fetch`, `radar filter`, `radar items`, `radar extract`, `radar export`)
+命令按影响范围严格分成两类：
+- 持久化配置管理（改写 config/）：`radar sources ...`、`radar presets ...`、`radar config ...`
+- 单次运行时操作（绝不改配置）：`radar fetch`、`radar filter`、`radar items`、`radar extract`、`radar export`
 """
 
 from __future__ import annotations
@@ -20,27 +20,30 @@ from radar_core.models import FetchRequest, FilterSpec, PresetSpec, SourceEntry
 from radar_core.service import RadarService
 
 
-def _split_csv(values: list[str] | None) -> list[str]:
-    out: list[str] = []
-    for raw in values or []:
-        for part in raw.split(","):
-            cleaned = part.strip()
-            if cleaned:
-                out.append(cleaned)
-    return out
+def split_comma_separated_values(raw_values: list[str] | None) -> list[str]:
+    """将可重复传入且支持逗号分隔的命令行参数统一拆解为去空白字符串列表。"""
+    parsed_values: list[str] = []
+    for raw_entry in raw_values or []:
+        for segment in raw_entry.split(","):
+            cleaned_segment = segment.strip()
+            if cleaned_segment:
+                parsed_values.append(cleaned_segment)
+    return parsed_values
 
 
-def _parse_iso_dt(raw: str | None) -> datetime | None:
-    if not raw:
+def parse_iso_datetime(raw_timestamp: str | None) -> datetime | None:
+    """解析 ISO-8601 时间字符串（兼容结尾的 UTC 简写 'Z'）。"""
+    if not raw_timestamp:
         return None
-    text = raw.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    return datetime.fromisoformat(text)
+    normalized_text = raw_timestamp.strip()
+    if normalized_text.endswith("Z"):
+        normalized_text = normalized_text[:-1] + "+00:00"
+    return datetime.fromisoformat(normalized_text)
 
 
-def _add_json_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
+def add_json_output_flag(subparser: argparse.ArgumentParser) -> None:
+    """在子命令上挂载 `--json` 开关，允许写在主命令或子命令任意位置。"""
+    subparser.add_argument(
         "--json",
         dest="as_json",
         action="store_true",
@@ -49,323 +52,536 @@ def _add_json_flag(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_filter_flags(parser: argparse.ArgumentParser, *, include_source_filters: bool = True) -> None:
+def add_filter_arguments(
+    subparser: argparse.ArgumentParser,
+    *,
+    include_source_filters: bool = True,
+) -> None:
+    """为 fetch / filter / export 共用的确定性过滤、排序与分页参数注册选项。"""
     if include_source_filters:
-        parser.add_argument("--filter-sources", action="append", default=[], help="Filter items by source_id/name (comma-separated or repeatable)")
-        parser.add_argument("--filter-exclude-sources", action="append", default=[], help="Exclude items from source_id/name")
-        parser.add_argument("--filter-types", action="append", default=[], help="Filter by source_type (e.g. hackernews,rss,telegram)")
-        parser.add_argument("--filter-tags", action="append", default=[], help="Filter items by tag")
-        parser.add_argument("--tags-match", choices=["any", "all"], default="any", help="Tag matching mode (default: any)")
-    parser.add_argument("--include", action="append", default=[], help="Include keywords (comma-separated or repeatable)")
-    parser.add_argument("--keyword-match", choices=["any", "all"], default="any", help="Keyword matching mode (default: any)")
-    parser.add_argument("--exclude", action="append", default=[], help="Exclude keywords (comma-separated or repeatable)")
-    parser.add_argument("--regex", default=None, help="Case-insensitive regex matched against title/content")
-    parser.add_argument("--search-in-comments", action="store_true", help="Also match keywords/regex inside comments")
-    parser.add_argument("--min-score", type=int, default=None, help="Minimum community score (e.g. Hacker News points)")
-    comment_group = parser.add_mutually_exclusive_group()
-    comment_group.add_argument("--has-comments", dest="has_comments", action="store_true", default=None, help="Keep only items with comments")
-    comment_group.add_argument("--no-comments-only", dest="has_comments", action="store_false", help="Keep only items without comments")
-    parser.add_argument("--published-after", default=None, help="ISO-8601 UTC lower bound for published_at")
-    parser.add_argument("--published-before", default=None, help="ISO-8601 UTC upper bound for published_at")
-    parser.add_argument("--only-unseen", action="store_true", help="Exclude items already recorded in data/state/seen.json")
-    parser.add_argument("--sort", choices=["published_at", "score", "comments", "source"], default=None, help="Sort key")
-    parser.add_argument("--asc", action="store_true", help="Sort ascending instead of descending")
-    parser.add_argument("--offset", type=int, default=0, help="Pagination offset (default: 0)")
-    parser.add_argument("--limit", type=int, default=None, help="Maximum items to return")
+        subparser.add_argument(
+            "--filter-sources",
+            action="append",
+            default=[],
+            help="Filter items by source_id/name (comma-separated or repeatable)",
+        )
+        subparser.add_argument(
+            "--filter-exclude-sources",
+            action="append",
+            default=[],
+            help="Exclude items from source_id/name",
+        )
+        subparser.add_argument(
+            "--filter-types",
+            action="append",
+            default=[],
+            help="Filter by source_type (e.g. hackernews,rss,telegram)",
+        )
+        subparser.add_argument(
+            "--filter-tags",
+            action="append",
+            default=[],
+            help="Filter items by tag",
+        )
+        subparser.add_argument(
+            "--tags-match",
+            choices=["any", "all"],
+            default="any",
+            help="Tag matching mode (default: any)",
+        )
+
+    subparser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        help="Include keywords (comma-separated or repeatable)",
+    )
+    subparser.add_argument(
+        "--keyword-match",
+        choices=["any", "all"],
+        default="any",
+        help="Keyword matching mode (default: any)",
+    )
+    subparser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Exclude keywords (comma-separated or repeatable)",
+    )
+    subparser.add_argument(
+        "--regex",
+        default=None,
+        help="Case-insensitive regex matched against title/content",
+    )
+    subparser.add_argument(
+        "--search-in-comments",
+        action="store_true",
+        help="Also match keywords/regex inside comments",
+    )
+    subparser.add_argument(
+        "--min-score",
+        type=int,
+        default=None,
+        help="Minimum community score (e.g. Hacker News points)",
+    )
+
+    comments_filter_group = subparser.add_mutually_exclusive_group()
+    comments_filter_group.add_argument(
+        "--has-comments",
+        dest="has_comments",
+        action="store_true",
+        default=None,
+        help="Keep only items with comments",
+    )
+    comments_filter_group.add_argument(
+        "--no-comments-only",
+        dest="has_comments",
+        action="store_false",
+        help="Keep only items without comments",
+    )
+
+    subparser.add_argument(
+        "--published-after",
+        default=None,
+        help="ISO-8601 UTC lower bound for published_at",
+    )
+    subparser.add_argument(
+        "--published-before",
+        default=None,
+        help="ISO-8601 UTC upper bound for published_at",
+    )
+    subparser.add_argument(
+        "--only-unseen",
+        action="store_true",
+        help="Exclude items already recorded in data/state/seen.json",
+    )
+    subparser.add_argument(
+        "--sort",
+        choices=["published_at", "score", "comments", "source"],
+        default=None,
+        help="Sort key",
+    )
+    subparser.add_argument(
+        "--asc",
+        action="store_true",
+        help="Sort ascending instead of descending",
+    )
+    subparser.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Pagination offset (default: 0)",
+    )
+    subparser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Maximum items to return",
+    )
 
 
-def _build_filter_spec(args: argparse.Namespace, *, include_source_filters: bool = True) -> FilterSpec:
-    kwargs: dict[str, Any] = {}
+def build_filter_spec_from_args(
+    args: argparse.Namespace,
+    *,
+    include_source_filters: bool = True,
+) -> FilterSpec:
+    """仅把命令行中显式传入的过滤参数组装为 FilterSpec，保留未传入字段的默认状态以便与专题合并。"""
+    filter_fields: dict[str, Any] = {}
     if include_source_filters:
-        sources = _split_csv(getattr(args, "filter_sources", None))
-        exclude_sources = _split_csv(getattr(args, "filter_exclude_sources", None))
-        source_types = _split_csv(getattr(args, "filter_types", None))
-        tags = _split_csv(getattr(args, "filter_tags", None))
-        if sources:
-            kwargs["sources"] = sources
-        if exclude_sources:
-            kwargs["exclude_sources"] = exclude_sources
-        if source_types:
-            kwargs["source_types"] = source_types
-        if tags:
-            kwargs["tags"] = tags
-            kwargs["tags_match"] = args.tags_match
+        filter_sources = split_comma_separated_values(getattr(args, "filter_sources", None))
+        filter_exclude_sources = split_comma_separated_values(
+            getattr(args, "filter_exclude_sources", None)
+        )
+        filter_source_types = split_comma_separated_values(getattr(args, "filter_types", None))
+        filter_tags = split_comma_separated_values(getattr(args, "filter_tags", None))
+        if filter_sources:
+            filter_fields["sources"] = filter_sources
+        if filter_exclude_sources:
+            filter_fields["exclude_sources"] = filter_exclude_sources
+        if filter_source_types:
+            filter_fields["source_types"] = filter_source_types
+        if filter_tags:
+            filter_fields["tags"] = filter_tags
+            filter_fields["tags_match"] = args.tags_match
 
-    inc = _split_csv(args.include)
-    exc = _split_csv(args.exclude)
-    if inc:
-        kwargs["include_keywords"] = inc
-        kwargs["keyword_match"] = args.keyword_match
-    if exc:
-        kwargs["exclude_keywords"] = exc
+    include_keywords = split_comma_separated_values(args.include)
+    exclude_keywords = split_comma_separated_values(args.exclude)
+    if include_keywords:
+        filter_fields["include_keywords"] = include_keywords
+        filter_fields["keyword_match"] = args.keyword_match
+    if exclude_keywords:
+        filter_fields["exclude_keywords"] = exclude_keywords
     if args.regex:
-        kwargs["regex"] = args.regex
+        filter_fields["regex"] = args.regex
     if args.search_in_comments:
-        kwargs["search_in_comments"] = True
+        filter_fields["search_in_comments"] = True
     if args.min_score is not None:
-        kwargs["min_score"] = args.min_score
+        filter_fields["min_score"] = args.min_score
     if args.has_comments is not None:
-        kwargs["has_comments"] = args.has_comments
+        filter_fields["has_comments"] = args.has_comments
     if args.published_after:
-        kwargs["published_after"] = _parse_iso_dt(args.published_after)
+        filter_fields["published_after"] = parse_iso_datetime(args.published_after)
     if args.published_before:
-        kwargs["published_before"] = _parse_iso_dt(args.published_before)
+        filter_fields["published_before"] = parse_iso_datetime(args.published_before)
     if args.only_unseen:
-        kwargs["only_unseen"] = True
+        filter_fields["only_unseen"] = True
     if args.sort is not None:
-        kwargs["sort_by"] = args.sort
+        filter_fields["sort_by"] = args.sort
     if args.asc:
-        kwargs["sort_desc"] = False
+        filter_fields["sort_desc"] = False
     if args.offset:
-        kwargs["offset"] = args.offset
+        filter_fields["offset"] = args.offset
     if args.limit is not None:
-        kwargs["limit"] = args.limit
-    return FilterSpec(**kwargs)
+        filter_fields["limit"] = args.limit
+    return FilterSpec(**filter_fields)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    """构建完整的 `radar` 命令行参数解析树。"""
+    root_parser = argparse.ArgumentParser(
         prog="radar",
         description="Horizon Radar — zero-AI multi-source reader & filter engine for AI assistants",
     )
-    parser.add_argument("--version", action="version", version=f"horizon-radar {__version__}")
-    parser.add_argument("--workspace", default=".", help="Workspace directory containing config/ and data/ (default: .)")
-    parser.add_argument("--config-dir", default=None, help="Override config directory (default: <workspace>/config)")
-    parser.add_argument("--data-dir", default=None, help="Override runtime data directory (default: <workspace>/data)")
-    parser.add_argument("--horizon-path", default=None, help="Optional local Thysrael/Horizon checkout path")
-    parser.add_argument("--json", dest="as_json", action="store_true", default=False, help="Emit JSON output to stdout")
+    root_parser.add_argument("--version", action="version", version=f"horizon-radar {__version__}")
+    root_parser.add_argument(
+        "--workspace",
+        default=".",
+        help="Workspace directory containing config/ and data/ (default: .)",
+    )
+    root_parser.add_argument(
+        "--config-dir",
+        default=None,
+        help="Override config directory (default: <workspace>/config)",
+    )
+    root_parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Override runtime data directory (default: <workspace>/data)",
+    )
+    root_parser.add_argument(
+        "--horizon-path",
+        default=None,
+        help="Optional local Thysrael/Horizon checkout path",
+    )
+    root_parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        default=False,
+        help="Emit JSON output to stdout",
+    )
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    command_subparsers = root_parser.add_subparsers(dest="command", required=True)
 
     # ------------------------------------------------------------------
-    # Persistent management: sources
+    # 持久化配置管理：信息源（config/sources.json）
     # ------------------------------------------------------------------
-    p_sources = sub.add_parser("sources", help="Persistently view or manage config/sources.json")
-    s_sub = p_sources.add_subparsers(dest="sources_cmd", required=True)
+    sources_parser = command_subparsers.add_parser(
+        "sources",
+        help="Persistently view or manage config/sources.json",
+    )
+    sources_subparsers = sources_parser.add_subparsers(dest="sources_cmd", required=True)
 
-    p_s_list = s_sub.add_parser("list", help="List registered sources")
-    p_s_list.add_argument("--enabled-only", action="store_true")
-    p_s_list.add_argument("--tag", default=None)
-    p_s_list.add_argument("--type", dest="source_type", default=None)
-    _add_json_flag(p_s_list)
+    list_sources_parser = sources_subparsers.add_parser("list", help="List registered sources")
+    list_sources_parser.add_argument("--enabled-only", action="store_true")
+    list_sources_parser.add_argument("--tag", default=None)
+    list_sources_parser.add_argument("--type", dest="source_type", default=None)
+    add_json_output_flag(list_sources_parser)
 
-    p_s_add = s_sub.add_parser("add", help="Persistently add a new source to config/sources.json")
-    p_s_add.add_argument("--id", required=True, help="Unique slug ID (e.g. rss-anthropic)")
-    p_s_add.add_argument("--name", required=True, help="Display name")
-    p_s_add.add_argument(
+    add_source_parser = sources_subparsers.add_parser(
+        "add",
+        help="Persistently add a new source to config/sources.json",
+    )
+    add_source_parser.add_argument("--id", required=True, help="Unique slug ID (e.g. rss-anthropic)")
+    add_source_parser.add_argument("--name", required=True, help="Display name")
+    add_source_parser.add_argument(
         "--type",
         dest="source_type",
         required=True,
-        choices=["rss", "hackernews", "telegram", "google_news", "gdelt", "github", "reddit", "twitter", "openbb"],
+        choices=[
+            "rss",
+            "hackernews",
+            "telegram",
+            "google_news",
+            "gdelt",
+            "github",
+            "reddit",
+            "twitter",
+            "openbb",
+        ],
     )
-    p_s_add.add_argument("--tags", action="append", default=[], help="Comma-separated tags")
-    p_s_add.add_argument("--disabled", action="store_true", help="Add source in disabled state")
-    p_s_add.add_argument("--params", default="{}", help="JSON object of scraper params")
-    p_s_add.add_argument("--url", default=None, help="Shortcut for params.url (RSS)")
-    p_s_add.add_argument("--channel", default=None, help="Shortcut for params.channel (Telegram)")
-    p_s_add.add_argument("--query", default=None, help="Shortcut for params.query (Google News/GDELT)")
-    p_s_add.add_argument("--content-extractor", default=None, help="Shortcut for params.content_extractor (e.g. trafilatura)")
-    p_s_add.add_argument("--overwrite", action="store_true", help="Replace existing source with same ID")
-    _add_json_flag(p_s_add)
+    add_source_parser.add_argument("--tags", action="append", default=[], help="Comma-separated tags")
+    add_source_parser.add_argument("--disabled", action="store_true", help="Add source in disabled state")
+    add_source_parser.add_argument("--params", default="{}", help="JSON object of scraper params")
+    add_source_parser.add_argument("--url", default=None, help="Shortcut for params.url (RSS)")
+    add_source_parser.add_argument("--channel", default=None, help="Shortcut for params.channel (Telegram)")
+    add_source_parser.add_argument("--query", default=None, help="Shortcut for params.query (Google News/GDELT)")
+    add_source_parser.add_argument(
+        "--content-extractor",
+        default=None,
+        help="Shortcut for params.content_extractor (e.g. trafilatura)",
+    )
+    add_source_parser.add_argument("--overwrite", action="store_true", help="Replace existing source with same ID")
+    add_json_output_flag(add_source_parser)
 
-    p_s_upd = s_sub.add_parser("update", help="Persistently update an existing source")
-    p_s_upd.add_argument("id", help="Source ID to update")
-    p_s_upd.add_argument("--name", default=None)
-    en_grp = p_s_upd.add_mutually_exclusive_group()
-    en_grp.add_argument("--enable", dest="enabled", action="store_true", default=None)
-    en_grp.add_argument("--disable", dest="enabled", action="store_false")
-    p_s_upd.add_argument("--tags", action="append", default=None, help="Replace tags completely")
-    p_s_upd.add_argument("--add-tags", action="append", default=[], help="Append tags")
-    p_s_upd.add_argument("--remove-tags", action="append", default=[], help="Remove tags")
-    p_s_upd.add_argument("--params", default=None, help="JSON object merged into params (or replaces with --replace-params)")
-    p_s_upd.add_argument("--replace-params", action="store_true")
-    _add_json_flag(p_s_upd)
+    update_source_parser = sources_subparsers.add_parser(
+        "update",
+        help="Persistently update an existing source",
+    )
+    update_source_parser.add_argument("id", help="Source ID to update")
+    update_source_parser.add_argument("--name", default=None)
+    enable_toggle_group = update_source_parser.add_mutually_exclusive_group()
+    enable_toggle_group.add_argument("--enable", dest="enabled", action="store_true", default=None)
+    enable_toggle_group.add_argument("--disable", dest="enabled", action="store_false")
+    update_source_parser.add_argument("--tags", action="append", default=None, help="Replace tags completely")
+    update_source_parser.add_argument("--add-tags", action="append", default=[], help="Append tags")
+    update_source_parser.add_argument("--remove-tags", action="append", default=[], help="Remove tags")
+    update_source_parser.add_argument(
+        "--params",
+        default=None,
+        help="JSON object merged into params (or replaces with --replace-params)",
+    )
+    update_source_parser.add_argument("--replace-params", action="store_true")
+    add_json_output_flag(update_source_parser)
 
-    p_s_en = s_sub.add_parser("enable", help="Persistently enable a source")
-    p_s_en.add_argument("id")
-    _add_json_flag(p_s_en)
+    enable_source_parser = sources_subparsers.add_parser("enable", help="Persistently enable a source")
+    enable_source_parser.add_argument("id")
+    add_json_output_flag(enable_source_parser)
 
-    p_s_dis = s_sub.add_parser("disable", help="Persistently disable a source")
-    p_s_dis.add_argument("id")
-    _add_json_flag(p_s_dis)
+    disable_source_parser = sources_subparsers.add_parser("disable", help="Persistently disable a source")
+    disable_source_parser.add_argument("id")
+    add_json_output_flag(disable_source_parser)
 
-    p_s_rm = s_sub.add_parser("remove", help="Persistently remove a source")
-    p_s_rm.add_argument("id")
-    _add_json_flag(p_s_rm)
-
-    # ------------------------------------------------------------------
-    # Persistent management: presets
-    # ------------------------------------------------------------------
-    p_presets = sub.add_parser("presets", help="Persistently view or manage config/presets.json")
-    pr_sub = p_presets.add_subparsers(dest="presets_cmd", required=True)
-
-    p_pr_list = pr_sub.add_parser("list", help="List saved direction presets")
-    _add_json_flag(p_pr_list)
-
-    p_pr_save = pr_sub.add_parser("save", help="Persistently create or update a preset")
-    p_pr_save.add_argument("name", help="Preset name (e.g. ai-agent-watch)")
-    p_pr_save.add_argument("--description", default="")
-    p_pr_save.add_argument("--hours", type=int, default=None, help="Explicit hours for this preset (omit to inherit global default_hours)")
-    p_pr_save.add_argument("--sources", action="append", default=[])
-    p_pr_save.add_argument("--tags", action="append", default=[])
-    p_pr_save.add_argument("--exclude-sources", action="append", default=[])
-    p_pr_save.add_argument("--search", default=None, help="Default dynamic search query")
-    p_pr_save.add_argument("--search-engines", action="append", default=[], help="google_news,gdelt,twitter")
-    p_pr_save.add_argument("--default-filter", default="{}", help="JSON object for FilterSpec")
-    _add_json_flag(p_pr_save)
-
-    p_pr_rm = pr_sub.add_parser("remove", help="Persistently remove a preset")
-    p_pr_rm.add_argument("name")
-    _add_json_flag(p_pr_rm)
+    remove_source_parser = sources_subparsers.add_parser("remove", help="Persistently remove a source")
+    remove_source_parser.add_argument("id")
+    add_json_output_flag(remove_source_parser)
 
     # ------------------------------------------------------------------
-    # Persistent management: global config (e.g. default_hours)
+    # 持久化配置管理：专题预设（config/presets.json）
     # ------------------------------------------------------------------
-    p_cfg = sub.add_parser("config", help="Persistently view or update global settings in config/sources.json")
-    cfg_sub = p_cfg.add_subparsers(dest="config_cmd", required=True)
+    presets_parser = command_subparsers.add_parser(
+        "presets",
+        help="Persistently view or manage config/presets.json",
+    )
+    presets_subparsers = presets_parser.add_subparsers(dest="presets_cmd", required=True)
 
-    p_cfg_show = cfg_sub.add_parser("show", help="Show global config (including default_hours)")
-    _add_json_flag(p_cfg_show)
+    list_presets_parser = presets_subparsers.add_parser("list", help="List saved direction presets")
+    add_json_output_flag(list_presets_parser)
 
-    p_cfg_hours = cfg_sub.add_parser("set-hours", help="Persistently set global default fetch window (hours)")
-    p_cfg_hours.add_argument("hours", type=int, help="Default time window in hours (e.g. 24 for daily)")
-    _add_json_flag(p_cfg_hours)
+    save_preset_parser = presets_subparsers.add_parser("save", help="Persistently create or update a preset")
+    save_preset_parser.add_argument("name", help="Preset name (e.g. ai-agent-watch)")
+    save_preset_parser.add_argument("--description", default="")
+    save_preset_parser.add_argument(
+        "--hours",
+        type=int,
+        default=None,
+        help="Explicit hours for this preset (omit to inherit global default_hours)",
+    )
+    save_preset_parser.add_argument("--sources", action="append", default=[])
+    save_preset_parser.add_argument("--tags", action="append", default=[])
+    save_preset_parser.add_argument("--exclude-sources", action="append", default=[])
+    save_preset_parser.add_argument("--search", default=None, help="Default dynamic search query")
+    save_preset_parser.add_argument("--search-engines", action="append", default=[], help="google_news,gdelt,twitter")
+    save_preset_parser.add_argument("--default-filter", default="{}", help="JSON object for FilterSpec")
+    add_json_output_flag(save_preset_parser)
+
+    remove_preset_parser = presets_subparsers.add_parser("remove", help="Persistently remove a preset")
+    remove_preset_parser.add_argument("name")
+    add_json_output_flag(remove_preset_parser)
 
     # ------------------------------------------------------------------
-    # One-off runtime commands (never modify config/)
+    # 持久化配置管理：全局默认时间窗（config/sources.json）
     # ------------------------------------------------------------------
-    p_fetch = sub.add_parser("fetch", help="One-off dynamic fetch + code-level filter (caches snapshot locally)")
-    p_fetch.add_argument("--preset", default=None, help="Use a saved direction preset as base")
-    p_fetch.add_argument("--sources", action="append", default=[], help="Explicit source IDs (comma-separated or repeatable)")
-    p_fetch.add_argument("--tags", action="append", default=[], help="Select enabled sources matching tags")
-    p_fetch.add_argument("--exclude-sources", action="append", default=[], help="Exclude specific source IDs for this run")
-    p_fetch.add_argument("--rss-url", action="append", default=[], help="Ad-hoc one-off RSS URL(s) without saving to config")
-    p_fetch.add_argument("--search", default=None, help="Dynamic one-off search query (runs Google News / GDELT / X)")
-    p_fetch.add_argument("--search-engines", action="append", default=[], help="Engines for --search: google_news,gdelt,twitter (default: google_news)")
-    p_fetch.add_argument("--search-lang", default="en", help="Language for Google News search (default: en)")
-    p_fetch.add_argument("--search-country", default="US", help="Country for Google News search (default: US)")
-    p_fetch.add_argument("--search-max", type=int, default=30, help="Max results per dynamic search engine (default: 30)")
-    p_fetch.add_argument("--hours", type=int, default=None, help="Time window in hours (default: preset or 24)")
-    _add_filter_flags(p_fetch, include_source_filters=True)
-    p_fetch.add_argument("--snippet-chars", type=int, default=200, help="Snippet length in compact mode (default: 200)")
-    p_fetch.add_argument("--full", action="store_true", help="Return full item bodies instead of compact manifest")
-    p_fetch.add_argument("--extract-fulltext", action="store_true", help="Extract article fulltext during fetch (slower)")
-    p_fetch.add_argument("--mark-seen", action="store_true", help="Mark returned items as seen after fetching")
-    _add_json_flag(p_fetch)
+    config_parser = command_subparsers.add_parser(
+        "config",
+        help="Persistently view or update global settings in config/sources.json",
+    )
+    config_subparsers = config_parser.add_subparsers(dest="config_cmd", required=True)
 
-    p_filter = sub.add_parser("filter", help="Re-filter a cached run snapshot with new criteria (zero network calls)")
-    p_filter.add_argument("run_id", help="Run ID or 'latest'")
-    _add_filter_flags(p_filter, include_source_filters=True)
-    p_filter.add_argument("--snippet-chars", type=int, default=200)
-    p_filter.add_argument("--full", action="store_true")
-    _add_json_flag(p_filter)
+    show_config_parser = config_subparsers.add_parser(
+        "show",
+        help="Show global config (including default_hours)",
+    )
+    add_json_output_flag(show_config_parser)
 
-    p_items = sub.add_parser("items", help="Inspect full details/comments for specific item IDs from a cached run")
-    p_items.add_argument("run_id", help="Run ID or 'latest'")
-    p_items.add_argument("--ids", action="append", required=True, help="Item IDs (comma-separated or repeatable)")
-    p_items.add_argument("--extract-fulltext", action="store_true", help="Fetch full article text via trafilatura when content is missing/short")
-    p_items.add_argument("--force-extract", action="store_true", help="Re-extract fulltext even if item already has content")
-    p_items.add_argument("--no-comments", action="store_true", help="Omit comments from output")
-    p_items.add_argument("--max-chars", type=int, default=None, help="Optional max characters per item content")
-    _add_json_flag(p_items)
+    set_hours_parser = config_subparsers.add_parser(
+        "set-hours",
+        help="Persistently set global default fetch window (hours)",
+    )
+    set_hours_parser.add_argument("hours", type=int, help="Default time window in hours (e.g. 24 for daily)")
+    add_json_output_flag(set_hours_parser)
 
-    p_extract = sub.add_parser("extract", help="On-demand clean article text extraction for arbitrary URL(s)")
-    p_extract.add_argument("urls", nargs="+", help="One or more webpage URLs")
-    p_extract.add_argument("--max-chars", type=int, default=None)
-    _add_json_flag(p_extract)
+    # ------------------------------------------------------------------
+    # 单次运行时命令（只操作本地 data/，绝不改写 config/）
+    # ------------------------------------------------------------------
+    fetch_parser = command_subparsers.add_parser(
+        "fetch",
+        help="One-off dynamic fetch + code-level filter (caches snapshot locally)",
+    )
+    fetch_parser.add_argument("--preset", default=None, help="Use a saved direction preset as base")
+    fetch_parser.add_argument("--sources", action="append", default=[], help="Explicit source IDs (comma-separated or repeatable)")
+    fetch_parser.add_argument("--tags", action="append", default=[], help="Select enabled sources matching tags")
+    fetch_parser.add_argument("--exclude-sources", action="append", default=[], help="Exclude specific source IDs for this run")
+    fetch_parser.add_argument("--rss-url", action="append", default=[], help="Ad-hoc one-off RSS URL(s) without saving to config")
+    fetch_parser.add_argument("--search", default=None, help="Dynamic one-off search query (runs Google News / GDELT / X)")
+    fetch_parser.add_argument("--search-engines", action="append", default=[], help="Engines for --search: google_news,gdelt,twitter (default: google_news)")
+    fetch_parser.add_argument("--search-lang", default="en", help="Language for Google News search (default: en)")
+    fetch_parser.add_argument("--search-country", default="US", help="Country for Google News search (default: US)")
+    fetch_parser.add_argument("--search-max", type=int, default=30, help="Max results per dynamic search engine (default: 30)")
+    fetch_parser.add_argument("--hours", type=int, default=None, help="Time window in hours (default: preset or 24)")
+    add_filter_arguments(fetch_parser, include_source_filters=True)
+    fetch_parser.add_argument("--snippet-chars", type=int, default=200, help="Snippet length in compact mode (default: 200)")
+    fetch_parser.add_argument("--full", action="store_true", help="Return full item bodies instead of compact manifest")
+    fetch_parser.add_argument("--extract-fulltext", action="store_true", help="Extract article fulltext during fetch (slower)")
+    fetch_parser.add_argument("--mark-seen", action="store_true", help="Mark returned items as seen after fetching")
+    add_json_output_flag(fetch_parser)
 
-    p_runs = sub.add_parser("runs", help="Inspect cached local fetch runs")
-    r_sub = p_runs.add_subparsers(dest="runs_cmd", required=True)
-    p_r_list = r_sub.add_parser("list", help="List recent run snapshots")
-    p_r_list.add_argument("--limit", type=int, default=20)
-    _add_json_flag(p_r_list)
+    filter_parser = command_subparsers.add_parser(
+        "filter",
+        help="Re-filter a cached run snapshot with new criteria (zero network calls)",
+    )
+    filter_parser.add_argument("run_id", help="Run ID or 'latest'")
+    add_filter_arguments(filter_parser, include_source_filters=True)
+    filter_parser.add_argument("--snippet-chars", type=int, default=200)
+    filter_parser.add_argument("--full", action="store_true")
+    add_json_output_flag(filter_parser)
 
-    p_seen = sub.add_parser("seen", help="Manage incremental deduplication state (data/state/seen.json)")
-    se_sub = p_seen.add_subparsers(dest="seen_cmd", required=True)
-    p_se_mark = se_sub.add_parser("mark", help="Mark all or selected items in a run as seen")
-    p_se_mark.add_argument("run_id", help="Run ID or 'latest'")
-    p_se_mark.add_argument("--ids", action="append", default=[], help="Optional subset of item IDs")
-    _add_json_flag(p_se_mark)
-    p_se_stats = se_sub.add_parser("stats", help="Show seen-state statistics")
-    _add_json_flag(p_se_stats)
-    p_se_clear = se_sub.add_parser("clear", help="Reset seen state")
-    _add_json_flag(p_se_clear)
+    items_parser = command_subparsers.add_parser(
+        "items",
+        help="Inspect full details/comments for specific item IDs from a cached run",
+    )
+    items_parser.add_argument("run_id", help="Run ID or 'latest'")
+    items_parser.add_argument("--ids", action="append", required=True, help="Item IDs (comma-separated or repeatable)")
+    items_parser.add_argument(
+        "--extract-fulltext",
+        action="store_true",
+        help="Fetch full article text via trafilatura when content is missing/short",
+    )
+    items_parser.add_argument("--force-extract", action="store_true", help="Re-extract fulltext even if item already has content")
+    items_parser.add_argument("--no-comments", action="store_true", help="Omit comments from output")
+    items_parser.add_argument("--max-chars", type=int, default=None, help="Optional max characters per item content")
+    add_json_output_flag(items_parser)
 
-    p_export = sub.add_parser("export", help="Export raw items to a local Markdown or JSON file")
-    p_export.add_argument("run_id", help="Run ID or 'latest'")
-    p_export.add_argument("--ids", action="append", default=[], help="Optional subset of item IDs")
-    _add_filter_flags(p_export, include_source_filters=True)
-    p_export.add_argument("--format", dest="fmt", choices=["md", "json", "compact-json"], default="md")
-    p_export.add_argument("-o", "--output", default=None, help="Output file path (default: <data-dir>/exports/...)")
-    p_export.add_argument("--no-comments", action="store_true", help="Omit comments in Markdown export")
-    p_export.add_argument("--mark-seen", action="store_true", help="Mark exported items as seen")
-    _add_json_flag(p_export)
+    extract_parser = command_subparsers.add_parser(
+        "extract",
+        help="On-demand clean article text extraction for arbitrary URL(s)",
+    )
+    extract_parser.add_argument("urls", nargs="+", help="One or more webpage URLs")
+    extract_parser.add_argument("--max-chars", type=int, default=None)
+    add_json_output_flag(extract_parser)
 
-    return parser
+    runs_parser = command_subparsers.add_parser("runs", help="Inspect cached local fetch runs")
+    runs_subparsers = runs_parser.add_subparsers(dest="runs_cmd", required=True)
+    list_runs_parser = runs_subparsers.add_parser("list", help="List recent run snapshots")
+    list_runs_parser.add_argument("--limit", type=int, default=20)
+    add_json_output_flag(list_runs_parser)
+
+    seen_parser = command_subparsers.add_parser(
+        "seen",
+        help="Manage incremental deduplication state (data/state/seen.json)",
+    )
+    seen_subparsers = seen_parser.add_subparsers(dest="seen_cmd", required=True)
+    mark_seen_parser = seen_subparsers.add_parser("mark", help="Mark all or selected items in a run as seen")
+    mark_seen_parser.add_argument("run_id", help="Run ID or 'latest'")
+    mark_seen_parser.add_argument("--ids", action="append", default=[], help="Optional subset of item IDs")
+    add_json_output_flag(mark_seen_parser)
+    seen_stats_parser = seen_subparsers.add_parser("stats", help="Show seen-state statistics")
+    add_json_output_flag(seen_stats_parser)
+    clear_seen_parser = seen_subparsers.add_parser("clear", help="Reset seen state")
+    add_json_output_flag(clear_seen_parser)
+
+    export_parser = command_subparsers.add_parser(
+        "export",
+        help="Export raw items to a local Markdown or JSON file",
+    )
+    export_parser.add_argument("run_id", help="Run ID or 'latest'")
+    export_parser.add_argument("--ids", action="append", default=[], help="Optional subset of item IDs")
+    add_filter_arguments(export_parser, include_source_filters=True)
+    export_parser.add_argument("--format", dest="fmt", choices=["md", "json", "compact-json"], default="md")
+    export_parser.add_argument("-o", "--output", default=None, help="Output file path (default: <data-dir>/exports/...)")
+    export_parser.add_argument("--no-comments", action="store_true", help="Omit comments in Markdown export")
+    export_parser.add_argument("--mark-seen", action="store_true", help="Mark exported items as seen")
+    add_json_output_flag(export_parser)
+
+    return root_parser
 
 
-def _print_human(command: str, data: dict[str, Any]) -> None:
-    if command == "sources_list":
+def render_human_readable_output(view_key: str, data: dict[str, Any]) -> None:
+    """在未传 `--json` 时，以人类易读的排版把执行结果打印到终端。"""
+    if view_key == "sources_list":
         print(
             f"Sources ({data['source_count']}) from {data['config_dir']} "
             f"(default_hours={data.get('default_hours', 24)}h):"
         )
-        for s in data["sources"]:
-            flag = "ON " if s["enabled"] else "OFF"
-            tags = ",".join(s["tags"])
-            print(f"  [{flag}] {s['id']:<22} ({s['type']:<11}) {s['name']}  tags=[{tags}]")
-    elif command == "presets_list":
-        default_h = data.get("default_hours", 24)
-        print(f"Presets ({data['preset_count']}) (global default_hours={default_h}h):")
-        for name, spec in data["presets"].items():
-            h_label = f"{spec['hours']}h" if spec.get("hours") is not None else f"default:{default_h}h"
-            print(f"  - {name:<14} ({h_label}) {spec['description']}")
-    elif command in {"fetch", "filter"}:
-        meta = data["meta"]
-        stats = data["filter_stats"]
-        print(
-            f"Run {data['run_id']} | status={meta['status']} | "
-            f"fetched={meta['deduped_count']} | matched={stats['after_filter']} | returned={data['returned_count']}"
-        )
-        for idx, it in enumerate(data["items"], 1):
-            score = f" ★{it['score']}" if it.get("score") is not None else ""
-            cmts = f" 💬{it['comment_count']}" if it.get("comment_count") else ""
-            seen = " [seen]" if it.get("seen") else ""
-            print(f"  {idx:>2}. [{it['source_id']}] {it['title']}{score}{cmts}{seen}")
-            print(f"      id={it['id']} | {it['url']}")
-            if it.get("snippet"):
-                print(f"      {it['snippet']}")
-    elif command == "items":
-        print(f"Run {data['run_id']} | found {data['found']}/{data['requested']} items")
-        for it in data["items"]:
-            print(f"\n=== {it['title']} ===")
-            print(f"ID: {it['id']} | Source: {it['source_id']} | URL: {it['url']}")
-            if it.get("content"):
-                print(it["content"])
-            if it.get("comments"):
-                print(f"\nComments ({len(it['comments'])}):")
-                for c in it["comments"]:
-                    print(f"  - {c.get('author') or 'anon'}: {c['text']}")
-    elif command == "runs_list":
-        print(f"Recent runs ({data['count']}):")
-        for r in data["runs"]:
+        for source in data["sources"]:
+            status_label = "ON " if source["enabled"] else "OFF"
+            tags_text = ",".join(source["tags"])
             print(
-                f"  - {r['run_id']} | {r['fetched_at']} | {r['status']} | "
-                f"{r['deduped_count']} items | preset={r.get('preset')} | search={r.get('search_query')}"
+                f"  [{status_label}] {source['id']:<22} ({source['type']:<11}) "
+                f"{source['name']}  tags=[{tags_text}]"
+            )
+    elif view_key == "presets_list":
+        global_default_hours = data.get("default_hours", 24)
+        print(f"Presets ({data['preset_count']}) (global default_hours={global_default_hours}h):")
+        for preset_name, preset_spec in data["presets"].items():
+            hours_label = (
+                f"{preset_spec['hours']}h"
+                if preset_spec.get("hours") is not None
+                else f"default:{global_default_hours}h"
+            )
+            print(f"  - {preset_name:<14} ({hours_label}) {preset_spec['description']}")
+    elif view_key in {"fetch", "filter"}:
+        run_meta = data["meta"]
+        filter_stats = data["filter_stats"]
+        print(
+            f"Run {data['run_id']} | status={run_meta['status']} | "
+            f"fetched={run_meta['deduped_count']} | matched={filter_stats['after_filter']} | "
+            f"returned={data['returned_count']}"
+        )
+        for item_index, item in enumerate(data["items"], 1):
+            score_badge = f" ★{item['score']}" if item.get("score") is not None else ""
+            comments_badge = f" 💬{item['comment_count']}" if item.get("comment_count") else ""
+            seen_badge = " [seen]" if item.get("seen") else ""
+            print(
+                f"  {item_index:>2}. [{item['source_id']}] "
+                f"{item['title']}{score_badge}{comments_badge}{seen_badge}"
+            )
+            print(f"      id={item['id']} | {item['url']}")
+            if item.get("snippet"):
+                print(f"      {item['snippet']}")
+    elif view_key == "items":
+        print(f"Run {data['run_id']} | found {data['found']}/{data['requested']} items")
+        for item in data["items"]:
+            print(f"\n=== {item['title']} ===")
+            print(f"ID: {item['id']} | Source: {item['source_id']} | URL: {item['url']}")
+            if item.get("content"):
+                print(item["content"])
+            if item.get("comments"):
+                print(f"\nComments ({len(item['comments'])}):")
+                for comment in item["comments"]:
+                    print(f"  - {comment.get('author') or 'anon'}: {comment['text']}")
+    elif view_key == "runs_list":
+        print(f"Recent runs ({data['count']}):")
+        for run_record in data["runs"]:
+            print(
+                f"  - {run_record['run_id']} | {run_record['fetched_at']} | {run_record['status']} | "
+                f"{run_record['deduped_count']} items | preset={run_record.get('preset')} | "
+                f"search={run_record.get('search_query')}"
             )
     else:
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
-def _has_any_filter(args: argparse.Namespace) -> bool:
+def has_any_filter_argument(args: argparse.Namespace) -> bool:
+    """判断 export 等命令是否显式传入了任意过滤/排序/分页选项。"""
     return any(
         [
-            _split_csv(getattr(args, "filter_sources", None)),
-            _split_csv(getattr(args, "filter_exclude_sources", None)),
-            _split_csv(getattr(args, "filter_types", None)),
-            _split_csv(getattr(args, "filter_tags", None)),
-            _split_csv(getattr(args, "include", None)),
-            _split_csv(getattr(args, "exclude", None)),
+            split_comma_separated_values(getattr(args, "filter_sources", None)),
+            split_comma_separated_values(getattr(args, "filter_exclude_sources", None)),
+            split_comma_separated_values(getattr(args, "filter_types", None)),
+            split_comma_separated_values(getattr(args, "filter_tags", None)),
+            split_comma_separated_values(getattr(args, "include", None)),
+            split_comma_separated_values(getattr(args, "exclude", None)),
             getattr(args, "regex", None),
             getattr(args, "min_score", None) is not None,
             getattr(args, "has_comments", None) is not None,
@@ -381,11 +597,12 @@ def _has_any_filter(args: argparse.Namespace) -> bool:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """CLI 主入口：解析参数、分发到 RadarService 并按需输出 JSON 或可读文本。"""
     parser = build_parser()
     args = parser.parse_args(argv)
-    as_json = bool(getattr(args, "as_json", False))
+    output_as_json = bool(getattr(args, "as_json", False))
 
-    service = RadarService(
+    radar_service = RadarService(
         workspace_dir=args.workspace,
         config_dir=args.config_dir,
         data_dir=args.data_dir,
@@ -393,141 +610,162 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     try:
-        render_key = args.command
+        render_view_key = args.command
+
         if args.command == "sources":
             if args.sources_cmd == "list":
-                result = service.list_catalog(
+                result = radar_service.list_catalog(
                     enabled_only=args.enabled_only,
                     tag=args.tag,
                     source_type=args.source_type,
                 )
-                render_key = "sources_list"
+                render_view_key = "sources_list"
             elif args.sources_cmd == "add":
-                params = json.loads(args.params)
+                source_params = json.loads(args.params)
                 if args.url:
-                    params["url"] = args.url
+                    source_params["url"] = args.url
                 if args.channel:
-                    params["channel"] = args.channel
+                    source_params["channel"] = args.channel
                 if args.query:
-                    params["query"] = args.query
+                    source_params["query"] = args.query
                 if args.content_extractor:
-                    params["content_extractor"] = args.content_extractor
-                entry = SourceEntry(
+                    source_params["content_extractor"] = args.content_extractor
+                new_source = SourceEntry(
                     id=args.id,
                     name=args.name,
                     type=args.source_type,
                     enabled=not args.disabled,
-                    tags=_split_csv(args.tags),
-                    params=params,
+                    tags=split_comma_separated_values(args.tags),
+                    params=source_params,
                 )
-                result = service.add_source(entry, overwrite=args.overwrite)
+                result = radar_service.add_source(new_source, overwrite=args.overwrite)
             elif args.sources_cmd == "update":
-                params = json.loads(args.params) if args.params is not None else None
-                tags = _split_csv(args.tags) if args.tags is not None else None
-                result = service.update_source(
+                updated_params = json.loads(args.params) if args.params is not None else None
+                updated_tags = (
+                    split_comma_separated_values(args.tags) if args.tags is not None else None
+                )
+                result = radar_service.update_source(
                     args.id,
                     name=args.name,
                     enabled=args.enabled,
-                    tags=tags,
-                    add_tags=_split_csv(args.add_tags),
-                    remove_tags=_split_csv(args.remove_tags),
-                    params=params,
+                    tags=updated_tags,
+                    add_tags=split_comma_separated_values(args.add_tags),
+                    remove_tags=split_comma_separated_values(args.remove_tags),
+                    params=updated_params,
                     merge_params=not args.replace_params,
                 )
             elif args.sources_cmd == "enable":
-                result = service.update_source(args.id, enabled=True)
+                result = radar_service.update_source(args.id, enabled=True)
             elif args.sources_cmd == "disable":
-                result = service.update_source(args.id, enabled=False)
+                result = radar_service.update_source(args.id, enabled=False)
             elif args.sources_cmd == "remove":
-                result = service.remove_source(args.id)
+                result = radar_service.remove_source(args.id)
             else:
                 parser.error(f"Unknown sources subcommand: {args.sources_cmd}")
+
         elif args.command == "presets":
             if args.presets_cmd == "list":
-                result = service.list_catalog()
-                render_key = "presets_list"
+                result = radar_service.list_catalog()
+                render_view_key = "presets_list"
             elif args.presets_cmd == "save":
                 default_filter = FilterSpec.model_validate(json.loads(args.default_filter))
-                preset = PresetSpec(
+                preset_spec = PresetSpec(
                     description=args.description,
                     hours=args.hours,
-                    sources=_split_csv(args.sources),
-                    tags=_split_csv(args.tags),
-                    exclude_sources=_split_csv(args.exclude_sources),
+                    sources=split_comma_separated_values(args.sources),
+                    tags=split_comma_separated_values(args.tags),
+                    exclude_sources=split_comma_separated_values(args.exclude_sources),
                     search_query=args.search,
-                    search_engines=_split_csv(args.search_engines),
+                    search_engines=split_comma_separated_values(args.search_engines),
                     default_filter=default_filter,
                 )
-                result = service.save_preset(args.name, preset)
+                result = radar_service.save_preset(args.name, preset_spec)
             elif args.presets_cmd == "remove":
-                result = service.remove_preset(args.name)
+                result = radar_service.remove_preset(args.name)
             else:
                 parser.error(f"Unknown presets subcommand: {args.presets_cmd}")
+
         elif args.command == "config":
             if args.config_cmd == "show":
-                result = service.get_config()
+                result = radar_service.get_config()
             elif args.config_cmd == "set-hours":
-                result = service.set_default_hours(args.hours)
+                result = radar_service.set_default_hours(args.hours)
             else:
                 parser.error(f"Unknown config subcommand: {args.config_cmd}")
+
         elif args.command == "fetch":
-            engines = _split_csv(args.search_engines) or ["google_news"]
-            req = FetchRequest(
+            selected_engines = split_comma_separated_values(args.search_engines) or ["google_news"]
+            fetch_request = FetchRequest(
                 preset=args.preset,
-                sources=_split_csv(args.sources),
-                tags=_split_csv(args.tags),
-                exclude_sources=_split_csv(args.exclude_sources),
+                sources=split_comma_separated_values(args.sources),
+                tags=split_comma_separated_values(args.tags),
+                exclude_sources=split_comma_separated_values(args.exclude_sources),
                 adhoc_rss_urls=list(args.rss_url),
                 search_query=args.search,
-                search_engines=engines,
+                search_engines=selected_engines,
                 search_language=args.search_lang,
                 search_country=args.search_country,
                 search_max_results=args.search_max,
                 hours=args.hours,
-                filter=_build_filter_spec(args),
+                filter=build_filter_spec_from_args(args),
                 snippet_chars=args.snippet_chars,
                 extract_fulltext=args.extract_fulltext,
                 mark_seen=args.mark_seen,
             )
-            result = asyncio.run(service.fetch(req, quiet=as_json, compact=not args.full))
+            result = asyncio.run(
+                radar_service.fetch(fetch_request, quiet=output_as_json, compact=not args.full)
+            )
+
         elif args.command == "filter":
-            spec = _build_filter_spec(args)
-            result = service.filter_run(
+            filter_spec = build_filter_spec_from_args(args)
+            result = radar_service.filter_run(
                 args.run_id,
-                spec,
+                filter_spec,
                 compact=not args.full,
                 snippet_chars=args.snippet_chars,
             )
+
         elif args.command == "items":
             result = asyncio.run(
-                service.get_items(
+                radar_service.get_items(
                     args.run_id,
-                    _split_csv(args.ids),
+                    split_comma_separated_values(args.ids),
                     extract_fulltext=args.extract_fulltext,
                     force_extract=args.force_extract,
                     include_comments=not args.no_comments,
                     max_content_chars=args.max_chars,
                 )
             )
+
         elif args.command == "extract":
-            result = asyncio.run(service.extract_urls(args.urls, max_chars=args.max_chars))
+            result = asyncio.run(
+                radar_service.extract_urls(args.urls, max_chars=args.max_chars)
+            )
+
         elif args.command == "runs":
-            result = service.list_runs(limit=args.limit)
-            render_key = "runs_list"
+            result = radar_service.list_runs(limit=args.limit)
+            render_view_key = "runs_list"
+
         elif args.command == "seen":
             if args.seen_cmd == "mark":
-                result = service.mark_seen(args.run_id, _split_csv(args.ids) or None)
+                result = radar_service.mark_seen(
+                    args.run_id,
+                    split_comma_separated_values(args.ids) or None,
+                )
             elif args.seen_cmd == "stats":
-                result = service.seen_stats()
+                result = radar_service.seen_stats()
             elif args.seen_cmd == "clear":
-                result = service.clear_seen()
+                result = radar_service.clear_seen()
             else:
                 parser.error(f"Unknown seen subcommand: {args.seen_cmd}")
+
         elif args.command == "export":
-            filter_spec = _build_filter_spec(args) if _has_any_filter(args) else None
-            result = service.export_run(
+            filter_spec = (
+                build_filter_spec_from_args(args) if has_any_filter_argument(args) else None
+            )
+            result = radar_service.export_run(
                 args.run_id,
-                item_ids=_split_csv(args.ids) or None,
+                item_ids=split_comma_separated_values(args.ids) or None,
                 filter_spec=filter_spec,
                 fmt=args.fmt,
                 output_path=args.output,
@@ -536,23 +774,22 @@ def main(argv: list[str] | None = None) -> None:
             )
         else:
             parser.error(f"Unknown command: {args.command}")
+
     except Exception as exc:
-        if as_json:
-            print(
-                json.dumps(
-                    {"ok": False, "error": {"type": type(exc).__name__, "message": str(exc)}},
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+        if output_as_json:
+            error_payload = {
+                "ok": False,
+                "error": {"type": type(exc).__name__, "message": str(exc)},
+            }
+            print(json.dumps(error_payload, ensure_ascii=False, indent=2))
         else:
             print(f"Error ({type(exc).__name__}): {exc}", file=sys.stderr)
         sys.exit(1)
 
-    if as_json:
+    if output_as_json:
         print(json.dumps({"ok": True, "data": result}, ensure_ascii=False, indent=2))
     else:
-        _print_human(render_key, result)
+        render_human_readable_output(render_view_key, result)
 
 
 if __name__ == "__main__":

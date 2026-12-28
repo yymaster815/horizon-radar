@@ -1,4 +1,8 @@
-"""Dynamic in-memory adapter over Thysrael/Horizon's scrapers (zero LLM calls)."""
+"""上游 Thysrael/Horizon 多源采集器的内存态动态适配层（全程零 LLM 调用）。
+
+本模块将 horizon-radar 的动态选源列表组装为 Horizon 内存配置并并发抓取，
+再把上游返回的内容统一转换为 NormalizedItem，同时复用上游的跨源 URL 去重能力。
+"""
 
 from __future__ import annotations
 
@@ -22,37 +26,39 @@ from .models import (
 
 
 def ensure_horizon_importable(horizon_path: str | None = None) -> None:
-    """Optionally prepend a local Thysrael/Horizon checkout to sys.path."""
-    candidate = horizon_path or os.environ.get("HORIZON_PATH")
-    if candidate:
-        resolved = Path(candidate).expanduser().resolve()
-        if not resolved.is_dir():
-            raise FileNotFoundError(f"HORIZON_PATH does not exist: {resolved}")
-        if str(resolved) not in sys.path:
-            sys.path.insert(0, str(resolved))
+    """可选将本地 Horizon 仓库路径插入 sys.path，便于本地联调上游采集器代码。"""
+    candidate_path = horizon_path or os.environ.get("HORIZON_PATH")
+    if candidate_path:
+        resolved_dir = Path(candidate_path).expanduser().resolve()
+        if not resolved_dir.is_dir():
+            raise FileNotFoundError(f"HORIZON_PATH does not exist: {resolved_dir}")
+        if str(resolved_dir) not in sys.path:
+            sys.path.insert(0, str(resolved_dir))
 
 
-def _make_adhoc_rss_entry(url: str) -> SourceEntry:
-    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
+def create_adhoc_rss_source(rss_url: str) -> SourceEntry:
+    """为单次临时传入的 RSS 链接构造一个临时 SourceEntry（不写入配置文件）。"""
+    url_hash = hashlib.sha256(rss_url.encode("utf-8")).hexdigest()[:8]
     return SourceEntry(
-        id=f"adhoc-rss-{digest}",
-        name=url,
+        id=f"adhoc-rss-{url_hash}",
+        name=rss_url,
         type="rss",
         enabled=True,
         tags=["adhoc", "rss"],
-        params={"url": url},
+        params={"url": rss_url},
     )
 
 
-def _make_adhoc_search_entry(
-    engine: str,
+def create_adhoc_search_source(
+    search_engine: str,
     query: str,
     *,
     language: str,
     country: str,
     max_results: int,
 ) -> SourceEntry:
-    if engine == "google_news":
+    """为单次临时关键词搜索构造对应的临时 SourceEntry（支持 Google News / GDELT / X）。"""
+    if search_engine == "google_news":
         return SourceEntry(
             id="adhoc-google-news",
             name=f"Google News ({query})",
@@ -66,7 +72,7 @@ def _make_adhoc_search_entry(
                 "max_results": max_results,
             },
         )
-    if engine == "gdelt":
+    if search_engine == "gdelt":
         return SourceEntry(
             id="adhoc-gdelt",
             name=f"GDELT ({query})",
@@ -79,7 +85,7 @@ def _make_adhoc_search_entry(
                 "max_records": max_results,
             },
         )
-    if engine == "twitter":
+    if search_engine == "twitter":
         return SourceEntry(
             id="adhoc-twitter",
             name=f"X Search ({query})",
@@ -93,7 +99,7 @@ def _make_adhoc_search_entry(
                 "fetch_limit": min(max_results, 50),
             },
         )
-    raise ValueError(f"Unsupported dynamic search engine: {engine!r}")
+    raise ValueError(f"Unsupported dynamic search engine: {search_engine!r}")
 
 
 def build_horizon_config(
@@ -107,10 +113,12 @@ def build_horizon_config(
     search_country: str = "US",
     search_max_results: int = 30,
 ) -> tuple[Any, list[SourceEntry], dict[str, SourceEntry]]:
-    """Build an in-memory Horizon Config containing ONLY the selected runtime sources.
+    """根据本次选中的源列表动态装配内存态 Horizon Config。
 
-    Returns:
-        (horizon_config, extra_single_slot_entries, source_lookup_by_id)
+    返回三元组：
+        - horizon_config: 可直接交给 SourceCollector 并发执行的内存配置对象
+        - overflow_entries: 上游 Horizon 仅提供单槽位的渠道（如多个 Google News 搜索）溢出后的附加源
+        - source_lookup_by_id: 源 ID 到 SourceEntry 的映射表，用于抓回结果后还原标签与来源名
     """
     from src.models import (
         AIConfig,
@@ -133,193 +141,198 @@ def build_horizon_config(
         TwitterConfig,
     )
 
-    effective_entries: list[SourceEntry] = list(sources)
+    effective_sources: list[SourceEntry] = list(sources)
 
-    for url in adhoc_rss_urls or []:
-        cleaned = url.strip()
-        if cleaned:
-            effective_entries.append(_make_adhoc_rss_entry(cleaned))
+    # 追加本次临时传入的 RSS 链接
+    for raw_url in adhoc_rss_urls or []:
+        cleaned_url = raw_url.strip()
+        if cleaned_url:
+            effective_sources.append(create_adhoc_rss_source(cleaned_url))
 
+    # 追加本次临时关键词搜索任务
     if search_query and search_query.strip():
-        q = search_query.strip()
-        for engine in search_engines or ["google_news"]:
-            effective_entries.append(
-                _make_adhoc_search_entry(
-                    engine,
-                    q,
+        cleaned_query = search_query.strip()
+        for search_engine in search_engines or ["google_news"]:
+            effective_sources.append(
+                create_adhoc_search_source(
+                    search_engine,
+                    cleaned_query,
                     language=search_language,
                     country=search_country,
                     max_results=search_max_results,
                 )
             )
 
-    source_lookup: dict[str, SourceEntry] = {entry.id: entry for entry in effective_entries}
+    source_lookup_by_id: dict[str, SourceEntry] = {
+        entry.id: entry for entry in effective_sources
+    }
 
-    rss_list: list[RSSSourceConfig] = []
-    github_list: list[GitHubSourceConfig] = []
+    # 支持多实例列表的渠道容器
+    rss_configs: list[RSSSourceConfig] = []
+    github_configs: list[GitHubSourceConfig] = []
     telegram_channels: list[TelegramChannelConfig] = []
     reddit_subreddits: list[RedditSubredditConfig] = []
     reddit_users: list[RedditUserConfig] = []
-    reddit_comments = 5
+    reddit_comment_limit = 5
     openbb_watchlists: list[OpenBBWatchlist] = []
     openbb_fetch_filings = False
 
-    hn_cfg = HackerNewsConfig(enabled=False)
-    gn_cfg: GoogleNewsConfig | None = None
-    gdelt_cfg: GDELTConfig | None = None
-    twitter_cfg: TwitterConfig | None = None
+    # 上游 Horizon 仅支持单槽位的渠道；若同一次抓取存在多个同类源，多出的条目会放入 overflow_entries 并发补抓
+    hackernews_config = HackerNewsConfig(enabled=False)
+    google_news_config: GoogleNewsConfig | None = None
+    gdelt_config: GDELTConfig | None = None
+    twitter_config: TwitterConfig | None = None
+    overflow_entries: list[SourceEntry] = []
 
-    extra_entries: list[SourceEntry] = []
+    for entry in effective_sources:
+        source_params = dict(entry.params)
 
-    for entry in effective_entries:
-        p = dict(entry.params)
+        # 说明：把 entry.id 写入 Horizon 的 category 字段，便于抓取完成后精准映射回原始 SourceEntry
         if entry.type == "rss":
-            rss_list.append(
+            rss_configs.append(
                 RSSSourceConfig(
                     name=entry.name,
-                    url=p["url"],
+                    url=source_params["url"],
                     enabled=True,
                     category=entry.id,
-                    content_extractor=p.get("content_extractor"),
+                    content_extractor=source_params.get("content_extractor"),
                 )
             )
         elif entry.type == "hackernews":
-            if not hn_cfg.enabled:
-                hn_cfg = HackerNewsConfig(
+            if not hackernews_config.enabled:
+                hackernews_config = HackerNewsConfig(
                     enabled=True,
-                    fetch_top_stories=int(p.get("fetch_top_stories", 20)),
-                    min_score=int(p.get("min_score", 100)),
+                    fetch_top_stories=int(source_params.get("fetch_top_stories", 20)),
+                    min_score=int(source_params.get("min_score", 100)),
                     category=entry.id,
                 )
             else:
-                extra_entries.append(entry)
+                overflow_entries.append(entry)
         elif entry.type == "telegram":
             telegram_channels.append(
                 TelegramChannelConfig(
-                    channel=p["channel"],
+                    channel=source_params["channel"],
                     enabled=True,
-                    fetch_limit=int(p.get("fetch_limit", 20)),
+                    fetch_limit=int(source_params.get("fetch_limit", 20)),
                     category=entry.id,
                 )
             )
         elif entry.type == "github":
-            github_list.append(
+            github_configs.append(
                 GitHubSourceConfig(
-                    type=p.get("type", "repo_releases"),
-                    username=p.get("username"),
-                    owner=p.get("owner"),
-                    repo=p.get("repo"),
-                    since=p.get("since"),
-                    language=p.get("language"),
-                    spoken_language=p.get("spoken_language"),
+                    type=source_params.get("type", "repo_releases"),
+                    username=source_params.get("username"),
+                    owner=source_params.get("owner"),
+                    repo=source_params.get("repo"),
+                    since=source_params.get("since"),
+                    language=source_params.get("language"),
+                    spoken_language=source_params.get("spoken_language"),
                     enabled=True,
                     category=entry.id,
                 )
             )
         elif entry.type == "reddit":
-            if "fetch_comments" in p:
-                reddit_comments = int(p["fetch_comments"])
-            if p.get("subreddit"):
+            if "fetch_comments" in source_params:
+                reddit_comment_limit = int(source_params["fetch_comments"])
+            if source_params.get("subreddit"):
                 reddit_subreddits.append(
                     RedditSubredditConfig(
-                        subreddit=p["subreddit"],
+                        subreddit=source_params["subreddit"],
                         enabled=True,
-                        sort=p.get("sort", "hot"),
-                        time_filter=p.get("time_filter", "day"),
-                        fetch_limit=int(p.get("fetch_limit", 15)),
-                        min_score=int(p.get("min_score", 50)),
+                        sort=source_params.get("sort", "hot"),
+                        time_filter=source_params.get("time_filter", "day"),
+                        fetch_limit=int(source_params.get("fetch_limit", 15)),
+                        min_score=int(source_params.get("min_score", 50)),
                         category=entry.id,
                     )
                 )
-            elif p.get("username"):
+            elif source_params.get("username"):
                 reddit_users.append(
                     RedditUserConfig(
-                        username=p["username"],
+                        username=source_params["username"],
                         enabled=True,
-                        sort=p.get("sort", "new"),
-                        fetch_limit=int(p.get("fetch_limit", 10)),
+                        sort=source_params.get("sort", "new"),
+                        fetch_limit=int(source_params.get("fetch_limit", 10)),
                         category=entry.id,
                     )
                 )
         elif entry.type == "google_news":
-            cfg_obj = GoogleNewsConfig(
+            built_google_news = GoogleNewsConfig(
                 enabled=True,
-                query=p.get("query", ""),
-                language=p.get("language", "en"),
-                country=p.get("country", "US"),
-                ceid=p.get("ceid"),
-                max_results=int(p.get("max_results", 30)),
+                query=source_params.get("query", ""),
+                language=source_params.get("language", "en"),
+                country=source_params.get("country", "US"),
+                ceid=source_params.get("ceid"),
+                max_results=int(source_params.get("max_results", 30)),
                 category=entry.id,
             )
-            if gn_cfg is None:
-                gn_cfg = cfg_obj
+            if google_news_config is None:
+                google_news_config = built_google_news
             else:
-                extra_entries.append(entry)
+                overflow_entries.append(entry)
         elif entry.type == "gdelt":
-            cfg_obj = GDELTConfig(
+            built_gdelt = GDELTConfig(
                 enabled=True,
-                query=p.get("query", ""),
-                mode=p.get("mode", "ArtList"),
-                max_records=int(p.get("max_records", 30)),
-                timespan=p.get("timespan"),
-                language=p.get("language"),
-                country=p.get("country"),
+                query=source_params.get("query", ""),
+                mode=source_params.get("mode", "ArtList"),
+                max_records=int(source_params.get("max_records", 30)),
+                timespan=source_params.get("timespan"),
+                language=source_params.get("language"),
+                country=source_params.get("country"),
                 category=entry.id,
             )
-            if gdelt_cfg is None:
-                gdelt_cfg = cfg_obj
+            if gdelt_config is None:
+                gdelt_config = built_gdelt
             else:
-                extra_entries.append(entry)
+                overflow_entries.append(entry)
         elif entry.type == "twitter":
-            cfg_obj = TwitterConfig(
+            built_twitter = TwitterConfig(
                 enabled=True,
-                mode=p.get("mode", "apify"),
-                users=list(p.get("users", [])),
-                keywords=list(p.get("keywords", [])),
-                fetch_limit=int(p.get("fetch_limit", 10)),
+                mode="apify",
+                users=list(source_params.get("users", [])),
+                keywords=list(source_params.get("keywords", [])),
+                fetch_limit=int(source_params.get("fetch_limit", 10)),
                 category=entry.id,
-                fetch_reply_text=bool(p.get("fetch_reply_text", False)),
-                max_replies_per_tweet=int(p.get("max_replies_per_tweet", 3)),
-                max_tweets_to_expand=int(p.get("max_tweets_to_expand", 10)),
-                reply_min_likes=int(p.get("reply_min_likes", 0)),
-                apify_token_env=p.get("apify_token_env", "APIFY_TOKEN"),
-                actor_id=p.get("actor_id", "altimis~scweet"),
-                cookie_dir=p.get("cookie_dir", "data"),
-                cookie_file_pattern=p.get("cookie_file_pattern", "x_cookies_*.json"),
+                fetch_reply_text=bool(source_params.get("fetch_reply_text", False)),
+                max_replies_per_tweet=int(source_params.get("max_replies_per_tweet", 3)),
+                max_tweets_to_expand=int(source_params.get("max_tweets_to_expand", 10)),
+                reply_min_likes=int(source_params.get("reply_min_likes", 0)),
+                apify_token_env=source_params.get("apify_token_env", "APIFY_TOKEN"),
+                actor_id=source_params.get("actor_id", "altimis~scweet"),
             )
-            if twitter_cfg is None:
-                twitter_cfg = cfg_obj
+            if twitter_config is None:
+                twitter_config = built_twitter
             else:
-                extra_entries.append(entry)
+                overflow_entries.append(entry)
         elif entry.type == "openbb":
-            if p.get("fetch_filings"):
+            if source_params.get("fetch_filings"):
                 openbb_fetch_filings = True
             openbb_watchlists.append(
                 OpenBBWatchlist(
                     name=entry.name,
-                    symbols=list(p.get("symbols", [])),
+                    symbols=list(source_params.get("symbols", [])),
                     enabled=True,
-                    provider=p.get("provider", "yfinance"),
-                    fetch_limit=int(p.get("fetch_limit", 20)),
+                    provider=source_params.get("provider", "yfinance"),
+                    fetch_limit=int(source_params.get("fetch_limit", 20)),
                     category=entry.id,
                 )
             )
 
-    sources_cfg = SourcesConfig(
-        github=github_list,
-        hackernews=hn_cfg,
-        rss=rss_list,
+    sources_config = SourcesConfig(
+        github=github_configs,
+        hackernews=hackernews_config,
+        rss=rss_configs,
         reddit=RedditConfig(
             enabled=bool(reddit_subreddits or reddit_users),
             subreddits=reddit_subreddits,
             users=reddit_users,
-            fetch_comments=reddit_comments,
+            fetch_comments=reddit_comment_limit,
         ),
         telegram=TelegramConfig(
             enabled=bool(telegram_channels),
             channels=telegram_channels,
         ),
-        twitter=twitter_cfg,
+        twitter=twitter_config,
         openbb=OpenBBConfig(
             enabled=bool(openbb_watchlists),
             watchlists=openbb_watchlists,
@@ -327,156 +340,170 @@ def build_horizon_config(
         )
         if openbb_watchlists
         else None,
-        gdelt=gdelt_cfg,
-        google_news=gn_cfg,
+        gdelt=gdelt_config,
+        google_news=google_news_config,
     )
 
-    # Dummy AI block satisfies Horizon's Config model; horizon-radar NEVER invokes any LLM.
-    dummy_ai = AIConfig(provider=AIProvider.OLLAMA, model="unused", api_key_env="")
+    # 上游 Horizon 的 Config 模型要求必须提供 ai 字段，这里仅填充占位对象；本项目绝不调用任何 LLM
+    placeholder_ai_config = AIConfig(provider=AIProvider.OLLAMA, model="unused", api_key_env="")
     horizon_config = Config(
-        ai=dummy_ai,
-        sources=sources_cfg,
+        ai=placeholder_ai_config,
+        sources=sources_config,
         collection=CollectionConfig(time_window_hours=hours),
     )
-    return horizon_config, extra_entries, source_lookup
+    return horizon_config, overflow_entries, source_lookup_by_id
 
 
-def _normalize_item(item: Any, source_lookup: dict[str, SourceEntry]) -> NormalizedItem:
-    meta = dict(item.metadata or {})
-    source_type = item.source_type.value if hasattr(item.source_type, "value") else str(item.source_type)
+def normalize_horizon_item(
+    raw_item: Any,
+    source_lookup_by_id: dict[str, SourceEntry],
+) -> NormalizedItem:
+    """将上游 Horizon 的 ContentItem 转换为本项目的 NormalizedItem，并还原所属源标签。"""
+    item_metadata = dict(raw_item.metadata or {})
+    source_type = (
+        raw_item.source_type.value
+        if hasattr(raw_item.source_type, "value")
+        else str(raw_item.source_type)
+    )
 
-    # Restore exact source entry via category tag we injected when constructing Horizon Config
-    source_id = str(meta.get("category") or "").strip().lower()
-    entry = source_lookup.get(source_id)
+    # 优先通过组装阶段注入的 category（即 source.id）精准找回对应 SourceEntry
+    injected_source_id = str(item_metadata.get("category") or "").strip().lower()
+    matched_source = source_lookup_by_id.get(injected_source_id)
 
-    if entry is None:
-        # Fallback match by feed_name / channel / single-type match
-        feed_name = meta.get("feed_name")
-        channel = meta.get("channel")
-        for candidate in source_lookup.values():
-            if candidate.type == source_type:
-                if feed_name and candidate.name == feed_name:
-                    entry = candidate
-                    break
-                if channel and candidate.params.get("channel") == channel:
-                    entry = candidate
-                    break
-        if entry is None:
-            same_type = [c for c in source_lookup.values() if c.type == source_type]
-            if len(same_type) == 1:
-                entry = same_type[0]
+    # 若上游采集器未透传 category，则依次按 feed_name、channel 或同类型唯一源兜底匹配
+    if matched_source is None:
+        feed_name = item_metadata.get("feed_name")
+        telegram_channel = item_metadata.get("channel")
+        for candidate_source in source_lookup_by_id.values():
+            if candidate_source.type != source_type:
+                continue
+            if feed_name and candidate_source.name == feed_name:
+                matched_source = candidate_source
+                break
+            if telegram_channel and candidate_source.params.get("channel") == telegram_channel:
+                matched_source = candidate_source
+                break
 
-    if entry is not None:
-        resolved_id = entry.id
-        resolved_name = entry.name
-        resolved_tags = list(entry.tags)
+        if matched_source is None:
+            same_type_sources = [
+                candidate
+                for candidate in source_lookup_by_id.values()
+                if candidate.type == source_type
+            ]
+            if len(same_type_sources) == 1:
+                matched_source = same_type_sources[0]
+
+    if matched_source is not None:
+        resolved_source_id = matched_source.id
+        resolved_source_name = matched_source.name
+        resolved_tags = list(matched_source.tags)
     else:
-        resolved_id = source_id or source_type
-        resolved_name = str(
-            meta.get("feed_name")
-            or meta.get("channel")
-            or meta.get("source_name")
+        resolved_source_id = injected_source_id or source_type
+        resolved_source_name = str(
+            item_metadata.get("feed_name")
+            or item_metadata.get("channel")
+            or item_metadata.get("source_name")
             or source_type
         )
         resolved_tags = [source_type]
 
-    comments = [
+    normalized_comments = [
         CommentItem(
-            author=c.author,
-            text=c.text,
-            score=c.score,
-            replies=c.replies,
+            author=comment.author,
+            text=comment.text,
+            score=comment.score,
+            replies=comment.replies,
         )
-        for c in (item.comments or [])
+        for comment in (raw_item.comments or [])
     ]
 
-    raw_score = meta.get("score")
-    score = int(raw_score) if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) else None
+    raw_score_value = item_metadata.get("score")
+    normalized_score = (
+        int(raw_score_value)
+        if isinstance(raw_score_value, (int, float)) and not isinstance(raw_score_value, bool)
+        else None
+    )
 
     return NormalizedItem(
-        id=item.id,
-        source_id=resolved_id,
-        source_name=resolved_name,
+        id=raw_item.id,
+        source_id=resolved_source_id,
+        source_name=resolved_source_name,
         source_type=source_type,
         tags=resolved_tags,
-        title=item.title,
-        url=str(item.url),
-        author=item.author,
-        published_at=item.published_at,
-        fetched_at=item.fetched_at,
-        score=score,
-        content=item.content,
-        comments=comments,
-        comment_count=len(comments),
-        metadata=meta,
+        title=raw_item.title,
+        url=str(raw_item.url),
+        author=raw_item.author,
+        published_at=raw_item.published_at,
+        fetched_at=raw_item.fetched_at,
+        score=normalized_score,
+        content=raw_item.content,
+        comments=normalized_comments,
+        comment_count=len(normalized_comments),
+        metadata=item_metadata,
     )
 
 
-async def _fetch_extra_entry(
+async def fetch_overflow_source(
     entry: SourceEntry,
     since: datetime,
-    client: httpx.AsyncClient,
+    http_client: httpx.AsyncClient,
 ) -> tuple[SourceOutcomeSummary, list[Any]]:
+    """单独执行溢出单槽位的附加数据源（例如一次同时跑多个 Google News 或 GDELT 查询）。"""
     from src.models import GDELTConfig, GoogleNewsConfig, HackerNewsConfig, TwitterConfig
     from src.scrapers.gdelt import GDELTScraper
     from src.scrapers.google_news import GoogleNewsScraper
     from src.scrapers.hackernews import HackerNewsScraper
     from src.scrapers.twitter import TwitterScraper
-    from src.scrapers.twitter_playwright import TwitterPlaywrightScraper
 
-    p = dict(entry.params)
+    source_params = dict(entry.params)
     try:
         if entry.type == "google_news":
             scraper = GoogleNewsScraper(
                 GoogleNewsConfig(
                     enabled=True,
-                    query=p.get("query", ""),
-                    language=p.get("language", "en"),
-                    country=p.get("country", "US"),
-                    ceid=p.get("ceid"),
-                    max_results=int(p.get("max_results", 30)),
+                    query=source_params.get("query", ""),
+                    language=source_params.get("language", "en"),
+                    country=source_params.get("country", "US"),
+                    ceid=source_params.get("ceid"),
+                    max_results=int(source_params.get("max_results", 30)),
                     category=entry.id,
                 ),
-                client,
+                http_client,
             )
         elif entry.type == "gdelt":
             scraper = GDELTScraper(
                 GDELTConfig(
                     enabled=True,
-                    query=p.get("query", ""),
-                    mode=p.get("mode", "ArtList"),
-                    max_records=int(p.get("max_records", 30)),
-                    timespan=p.get("timespan"),
-                    language=p.get("language"),
-                    country=p.get("country"),
+                    query=source_params.get("query", ""),
+                    mode=source_params.get("mode", "ArtList"),
+                    max_records=int(source_params.get("max_records", 30)),
+                    timespan=source_params.get("timespan"),
+                    language=source_params.get("language"),
+                    country=source_params.get("country"),
                     category=entry.id,
                 ),
-                client,
+                http_client,
             )
         elif entry.type == "hackernews":
             scraper = HackerNewsScraper(
                 HackerNewsConfig(
                     enabled=True,
-                    fetch_top_stories=int(p.get("fetch_top_stories", 20)),
-                    min_score=int(p.get("min_score", 100)),
+                    fetch_top_stories=int(source_params.get("fetch_top_stories", 20)),
+                    min_score=int(source_params.get("min_score", 100)),
                     category=entry.id,
                 ),
-                client,
+                http_client,
             )
         elif entry.type == "twitter":
-            t_cfg = TwitterConfig(
+            twitter_config = TwitterConfig(
                 enabled=True,
-                mode=p.get("mode", "apify"),
-                users=list(p.get("users", [])),
-                keywords=list(p.get("keywords", [])),
-                fetch_limit=int(p.get("fetch_limit", 10)),
+                mode="apify",
+                users=list(source_params.get("users", [])),
+                keywords=list(source_params.get("keywords", [])),
+                fetch_limit=int(source_params.get("fetch_limit", 10)),
                 category=entry.id,
             )
-            scraper = (
-                TwitterPlaywrightScraper(t_cfg)
-                if t_cfg.mode == "playwright"
-                else TwitterScraper(t_cfg, client)
-            )
+            scraper = TwitterScraper(twitter_config, http_client)
         else:
             return (
                 SourceOutcomeSummary(
@@ -488,17 +515,20 @@ async def _fetch_extra_entry(
                 [],
             )
 
-        res = await scraper.fetch(since)
-        err = "; ".join(f"{k}: {v}" for k, v in res.failures.items()) or None
+        scraper_result = await scraper.fetch(since)
+        failure_summary = (
+            "; ".join(f"{name}: {reason}" for name, reason in scraper_result.failures.items())
+            or None
+        )
         return (
             SourceOutcomeSummary(
                 source=entry.name,
-                status=res.status,
-                item_count=len(res.items),
-                error=err,
-                failures=dict(res.failures),
+                status=scraper_result.status,
+                item_count=len(scraper_result.items),
+                error=failure_summary,
+                failures=dict(scraper_result.failures),
             ),
-            list(res.items),
+            list(scraper_result.items),
         )
     except Exception as exc:
         return (
@@ -526,7 +556,7 @@ async def fetch_from_horizon(
     horizon_path: str | None = None,
     quiet: bool = False,
 ) -> tuple[RunMeta, list[NormalizedItem]]:
-    """Run Horizon's scrapers concurrently in-memory and return normalized deduplicated items."""
+    """并发运行所有选中渠道的采集器，完成跨源 URL 去重并返回运行元信息与标准化条目。"""
     ensure_horizon_importable(horizon_path)
 
     from dotenv import load_dotenv
@@ -535,9 +565,10 @@ async def fetch_from_horizon(
     from src.processing.deduplication import merge_cross_source_duplicates
     from src.scrapers.collector import SourceCollector
 
+    # 加载本地 .env（仅用于可选第三方数据源 Token，如 GitHub 高配额 Token）
     load_dotenv()
 
-    horizon_config, extra_entries, source_lookup = build_horizon_config(
+    horizon_config, overflow_entries, source_lookup_by_id = build_horizon_config(
         sources,
         hours=hours,
         adhoc_rss_urls=adhoc_rss_urls,
@@ -548,58 +579,68 @@ async def fetch_from_horizon(
         search_max_results=search_max_results,
     )
 
-    now = datetime.now(timezone.utc)
-    since = now - timedelta(hours=hours)
-    run_id = now.strftime("run_%Y%m%d_%H%M%S_%f")[:24]
+    fetched_at_utc = datetime.now(timezone.utc)
+    window_since_utc = fetched_at_utc - timedelta(hours=hours)
+    run_id = fetched_at_utc.strftime("run_%Y%m%d_%H%M%S_%f")[:24]
 
-    console = Console(stderr=True, quiet=quiet)
-    collector = SourceCollector(horizon_config, console, get_icons("emoji"))
-    report = await collector.fetch(since)
+    # 所有采集进度日志一律走 stderr，确保 CLI `--json` 模式下 stdout 始终是纯净 JSON
+    stderr_console = Console(stderr=True, quiet=quiet)
+    collector = SourceCollector(horizon_config, stderr_console, get_icons("emoji"))
+    collection_report = await collector.fetch(window_since_utc)
 
-    outcomes: list[SourceOutcomeSummary] = [
+    outcome_summaries: list[SourceOutcomeSummary] = [
         SourceOutcomeSummary(
-            source=o.source_name,
-            status=o.status,
-            item_count=len(o.items),
-            error=o.error,
-            failures=dict(o.failures),
+            source=outcome.source_name,
+            status=outcome.status,
+            item_count=len(outcome.items),
+            error=outcome.error,
+            failures=dict(outcome.failures),
         )
-        for o in report.outcomes
+        for outcome in collection_report.outcomes
     ]
-    raw_items: list[Any] = list(report.items)
+    collected_raw_items: list[Any] = list(collection_report.items)
 
-    if extra_entries:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            extra_results = await asyncio.gather(
-                *(_fetch_extra_entry(entry, since, client) for entry in extra_entries)
+    # 若存在溢出单槽位的附加源，再并发补抓并合并结果
+    if overflow_entries:
+        async with httpx.AsyncClient(timeout=30.0) as http_client:
+            overflow_results = await asyncio.gather(
+                *(
+                    fetch_overflow_source(entry, window_since_utc, http_client)
+                    for entry in overflow_entries
+                )
             )
-        for outcome, items in extra_results:
-            outcomes.append(outcome)
-            raw_items.extend(items)
+        for overflow_outcome, overflow_items in overflow_results:
+            outcome_summaries.append(overflow_outcome)
+            collected_raw_items.extend(overflow_items)
 
-    merged = merge_cross_source_duplicates(raw_items)
-    normalized = [_normalize_item(item, source_lookup) for item in merged]
+    # 复用 Horizon 跨源 URL 去重，再转换为统一的 NormalizedItem
+    deduplicated_raw_items = merge_cross_source_duplicates(collected_raw_items)
+    normalized_items = [
+        normalize_horizon_item(raw_item, source_lookup_by_id)
+        for raw_item in deduplicated_raw_items
+    ]
 
-    if not outcomes:
+    # 汇总本次抓取的整体状态
+    if not outcome_summaries:
         overall_status = "not_attempted"
-    elif all(o.status == "failure" for o in outcomes):
+    elif all(outcome.status == "failure" for outcome in outcome_summaries):
         overall_status = "failure"
-    elif any(o.status in {"failure", "partial_failure"} for o in outcomes):
+    elif any(outcome.status in {"failure", "partial_failure"} for outcome in outcome_summaries):
         overall_status = "partial_failure"
     else:
         overall_status = "success"
 
-    meta = RunMeta(
+    run_meta = RunMeta(
         run_id=run_id,
-        fetched_at=now,
-        since=since,
+        fetched_at=fetched_at_utc,
+        since=window_since_utc,
         window_hours=hours,
         status=overall_status,
         preset=preset,
-        selected_sources=list(source_lookup.keys()),
+        selected_sources=list(source_lookup_by_id.keys()),
         search_query=search_query,
-        raw_before_merge=len(raw_items),
-        deduped_count=len(normalized),
-        outcomes=outcomes,
+        raw_before_merge=len(collected_raw_items),
+        deduped_count=len(normalized_items),
+        outcomes=outcome_summaries,
     )
-    return meta, normalized
+    return run_meta, normalized_items
