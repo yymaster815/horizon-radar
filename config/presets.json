@@ -5,7 +5,6 @@
       "description": "Core high-signal AI radar: Hacker News, official AI labs, top AI blogs, and Chinese AI feeds.",
       "hours": 24,
       "tags": ["ai"],
-      "exclude_sources": ["x-ai-watch"],
       "default_filter": {
         "sort_by": "published_at",
         "sort_desc": true

@@ -96,7 +96,7 @@
     },
     {
       "id": "rss-latent-space",
-      "name": "Latent Space",
+      "name": "Latent Space & AINews",
       "type": "rss",
       "enabled": true,
       "tags": [
@@ -196,6 +196,21 @@
       }
     },
     {
+      "id": "rss-techmeme",
+      "name": "Techmeme",
+      "type": "rss",
+      "enabled": true,
+      "tags": [
+        "ai",
+        "tech",
+        "news",
+        "en"
+      ],
+      "params": {
+        "url": "https://www.techmeme.com/feed.xml"
+      }
+    },
+    {
       "id": "rss-cnbc-finance",
       "name": "CNBC Finance",
       "type": "rss",
@@ -266,31 +281,6 @@
         "language": "en",
         "country": "US",
         "max_results": 30
-      }
-    },
-    {
-      "id": "x-ai-watch",
-      "name": "X / Twitter AI Watchlist",
-      "type": "twitter",
-      "enabled": false,
-      "tags": [
-        "x",
-        "ai",
-        "social",
-        "optional"
-      ],
-      "params": {
-        "mode": "playwright",
-        "users": [
-          "karpathy",
-          "ylecun",
-          "simonw",
-          "thsottiaux"
-        ],
-        "keywords": [],
-        "fetch_limit": 10,
-        "cookie_dir": "data",
-        "cookie_file_pattern": "x_cookies_*.json"
       }
     }
   ]

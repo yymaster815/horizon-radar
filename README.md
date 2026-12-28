@@ -97,7 +97,7 @@ uv run radar sources add \
   --tags ai,ai-labs,official
 
 # 永久启用 / 禁用 / 更新 / 删除源
-uv run radar sources enable x-ai-watch
+uv run radar sources enable search-google-news
 uv run radar sources disable rss-cnbc-finance
 uv run radar sources update hn-top --params '{"min_score": 150}'
 uv run radar sources remove rss-anthropic

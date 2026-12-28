@@ -13,10 +13,6 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
-twitter = [
-    "playwright>=1.40.0",
-    "playwright-stealth>=1.0.0",
-]
 
 [project.scripts]
 radar = "radar_cli.main:main"
