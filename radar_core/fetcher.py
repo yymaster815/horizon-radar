@@ -9,12 +9,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+from bs4 import BeautifulSoup
 
 from .models import (
     CommentItem,
@@ -23,6 +26,159 @@ from .models import (
     SourceEntry,
     SourceOutcomeSummary,
 )
+
+# 匹配文本中出现的 http/https 链接，以及识别 X / Twitter 主机名
+HTTP_URL_PATTERN = re.compile(r"https?://[^\s<>'\"`]+", re.IGNORECASE)
+EXCESSIVE_NEWLINES_PATTERN = re.compile(r"\n{3,}")
+HTML_MEDIA_TYPES = {"text/html", "html", "xhtml", "application/xhtml+xml"}
+X_HOSTNAMES = {
+    "x.com",
+    "www.x.com",
+    "mobile.x.com",
+    "twitter.com",
+    "www.twitter.com",
+    "mobile.twitter.com",
+}
+TRAILING_URL_PUNCTUATION = ".,;:!?)]}>\"'"
+
+
+def convert_html_preserving_links(raw_value: object, media_type: object = "text/html") -> str:
+    """将 RSS/Atom 的 HTML 片段转为纯文本，同时把 `<a href>` 超链接保留为 Markdown 链接。
+
+    相比上游 Horizon 默认的纯文本清洗，本函数会在保留段落换行的基础上保留 `[锚文本](url)`，
+    避免像 AINews、Techmeme 这类聚合源中的 X/Twitter 及一手文章外链在清洗阶段丢失。
+    """
+    if not isinstance(raw_value, str):
+        return ""
+    normalized_media_type = str(media_type).partition(";")[0].strip().lower()
+    if normalized_media_type not in HTML_MEDIA_TYPES:
+        return raw_value
+    if "<" not in raw_value and "&" not in raw_value:
+        return raw_value
+
+    soup = BeautifulSoup(raw_value, "html.parser")
+
+    # 将有效的 http/https 超链接替换为 Markdown 链接；跳过仅包裹图片的装饰性外链（如 CDN 图片链接）
+    for anchor in soup.find_all("a"):
+        href = (anchor.get("href") or "").strip()
+        if not href.startswith(("http://", "https://")):
+            continue
+        anchor_text = " ".join(anchor.get_text().split())
+        if not anchor_text:
+            if anchor.find("img") is not None:
+                anchor.replace_with("")
+            else:
+                anchor.replace_with(href)
+        elif anchor_text == href:
+            anchor.replace_with(href)
+        else:
+            safe_label = anchor_text.replace("[", "(").replace("]", ")")
+            anchor.replace_with(f"[{safe_label}]({href})")
+
+    # 保持与上游一致的段落、换行与表格分隔行为
+    for line_break in soup.find_all("br"):
+        line_break.replace_with("\n")
+    for table_cell in soup.find_all(["td", "th"]):
+        table_cell.append(" ")
+    block_tags = ["p", "div", "li", "pre", "blockquote", "tr", "h1", "h2", "h3", "h4", "h5", "h6"]
+    for block in soup.find_all(block_tags):
+        block.insert(0, "\n")
+        block.append("\n")
+
+    cleaned_text = soup.get_text().replace("\xa0", " ")
+    return EXCESSIVE_NEWLINES_PATTERN.sub("\n\n", cleaned_text).strip("\r\n")
+
+
+def extract_http_links(*text_segments: str | None) -> list[str]:
+    """从多个文本片段中提取并按出现顺序去重所有 http/https 链接。"""
+    seen_urls: set[str] = set()
+    extracted_urls: list[str] = []
+    for segment in text_segments:
+        if not segment:
+            continue
+        for raw_url in HTTP_URL_PATTERN.findall(segment):
+            cleaned_url = raw_url.rstrip(TRAILING_URL_PUNCTUATION)
+            if cleaned_url and cleaned_url not in seen_urls:
+                seen_urls.add(cleaned_url)
+                extracted_urls.append(cleaned_url)
+    return extracted_urls
+
+
+def filter_x_links(urls: list[str]) -> list[str]:
+    """从链接列表中筛出指向 X / Twitter 具体内容或主页的链接（忽略裸域名页脚链接）。"""
+    matched_x_links: list[str] = []
+    for url in urls:
+        parsed = urlsplit(url)
+        hostname = (parsed.hostname or "").lower()
+        if hostname in X_HOSTNAMES and parsed.path.strip("/"):
+            matched_x_links.append(url)
+    return matched_x_links
+
+
+def create_link_preserving_collector(horizon_config: Any, stderr_console: Any, icons: dict[str, str]) -> Any:
+    """构建保留 RSS 内嵌超链接的 SourceCollector 子类（不修改上游包文件）。"""
+    from src.extractors import ExtractorRegistry
+    from src.scrapers.collector import SourceCollector
+    from src.scrapers.rss import RSSScraper
+
+    def extract_entry_field_with_links(entry: dict[str, Any], field_name: str) -> str:
+        field_detail = entry.get(f"{field_name}_detail")
+        media_type = field_detail.get("type") if isinstance(field_detail, dict) else None
+        return convert_html_preserving_links(entry.get(field_name), media_type)
+
+    class LinkPreservingRSSScraper(RSSScraper):
+        """继承上游 RSSScraper，仅覆写正文提取阶段以保留 HTML `<a href>` 超链接。"""
+
+        def _extract_content(self, entry: dict[str, Any]) -> str:
+            raw_content_parts = entry.get("content", [])
+            if not isinstance(raw_content_parts, (list, tuple)):
+                raw_content_parts = []
+
+            candidate_bodies: list[str] = []
+            for content_part in raw_content_parts:
+                if not isinstance(content_part, dict):
+                    continue
+                raw_media_type = content_part.get("type", "")
+                if not isinstance(raw_media_type, str):
+                    continue
+                media_type = raw_media_type.split(";", 1)[0].strip().lower()
+                if media_type and not (
+                    media_type.startswith("text/") or media_type in HTML_MEDIA_TYPES
+                ):
+                    continue
+                candidate_bodies.append(
+                    convert_html_preserving_links(content_part.get("value"), media_type)
+                )
+
+            candidate_bodies.append(extract_entry_field_with_links(entry, "summary"))
+            if entry.get("description") != entry.get("summary"):
+                candidate_bodies.append(extract_entry_field_with_links(entry, "description"))
+
+            return max(
+                (body for body in candidate_bodies if body.strip()),
+                key=len,
+                default="",
+            )
+
+    class RadarSourceCollector(SourceCollector):
+        """仅将 RSS 采集器替换为 LinkPreservingRSSScraper，其余渠道完全沿用上游实现。"""
+
+        def _scrapers(self, client: httpx.AsyncClient):
+            for source_label, scraper in super()._scrapers(client):
+                if isinstance(scraper, RSSScraper):
+                    rss_sources = getattr(self.config.sources, "rss", [])
+                    yield (
+                        source_label,
+                        LinkPreservingRSSScraper(
+                            rss_sources,
+                            client,
+                            ExtractorRegistry(self.config.extractors),
+                        ),
+                    )
+                else:
+                    yield source_label, scraper
+
+    return RadarSourceCollector(horizon_config, stderr_console, icons)
 
 
 def ensure_horizon_importable(horizon_path: str | None = None) -> None:
@@ -424,6 +580,16 @@ def normalize_horizon_item(
         else None
     )
 
+    # 统一提取条目主链接、正文及评论中的所有外链与 X/Twitter 链接，便于后续筛选或浏览器直开
+    item_url = str(raw_item.url)
+    comment_texts = [comment.text for comment in normalized_comments if comment.text]
+    extracted_links = extract_http_links(item_url, raw_item.content, *comment_texts)
+    extracted_x_links = filter_x_links(extracted_links)
+    if extracted_links:
+        item_metadata["links"] = extracted_links
+    if extracted_x_links:
+        item_metadata["x_links"] = extracted_x_links
+
     return NormalizedItem(
         id=raw_item.id,
         source_id=resolved_source_id,
@@ -431,7 +597,7 @@ def normalize_horizon_item(
         source_type=source_type,
         tags=resolved_tags,
         title=raw_item.title,
-        url=str(raw_item.url),
+        url=item_url,
         author=raw_item.author,
         published_at=raw_item.published_at,
         fetched_at=raw_item.fetched_at,
@@ -563,7 +729,6 @@ async def fetch_from_horizon(
     from rich.console import Console
     from src.cli.icons import get_icons
     from src.processing.deduplication import merge_cross_source_duplicates
-    from src.scrapers.collector import SourceCollector
 
     # 加载本地 .env（仅用于可选第三方数据源 Token，如 GitHub 高配额 Token）
     load_dotenv()
@@ -585,7 +750,7 @@ async def fetch_from_horizon(
 
     # 所有采集进度日志一律走 stderr，确保 CLI `--json` 模式下 stdout 始终是纯净 JSON
     stderr_console = Console(stderr=True, quiet=quiet)
-    collector = SourceCollector(horizon_config, stderr_console, get_icons("emoji"))
+    collector = create_link_preserving_collector(horizon_config, stderr_console, get_icons("emoji"))
     collection_report = await collector.fetch(window_since_utc)
 
     outcome_summaries: list[SourceOutcomeSummary] = [

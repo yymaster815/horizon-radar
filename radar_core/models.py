@@ -32,6 +32,7 @@ SearchEngineKind = Literal["google_news", "gdelt", "twitter"]
 # 信息源 ID 仅允许小写字母/数字开头，后续可包含横杠或下划线，便于在 CLI 与配置中稳定引用
 VALID_SOURCE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
+MARKDOWN_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 CONSECUTIVE_WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
@@ -41,6 +42,11 @@ def strip_html(raw_html_text: str | None) -> str:
         return ""
     plain_text = unescape(HTML_TAG_PATTERN.sub(" ", raw_html_text))
     return CONSECUTIVE_WHITESPACE_PATTERN.sub(" ", plain_text).strip()
+
+
+def strip_markdown_links(raw_text: str) -> str:
+    """将正文中的 `[锚文本](https://...)` 还原为锚文本，避免紧凑摘要被长 URL 占满字数。"""
+    return MARKDOWN_LINK_PATTERN.sub(r"\1", raw_text)
 
 
 class SourceEntry(BaseModel):
@@ -178,6 +184,7 @@ class CompactItem(BaseModel):
     comment_count: int = 0
     has_content: bool = False
     content_chars: int = 0
+    x_link_count: int = 0
     seen: bool = False
     snippet: str = ""
 
@@ -204,10 +211,18 @@ class NormalizedItem(BaseModel):
     def to_compact(self, snippet_chars: int = 200, seen: bool = False) -> CompactItem:
         """将完整条目裁剪为紧凑目录项，仅保留不超过指定字数的纯文本摘要。"""
         plain_text = strip_html(self.content)
-        if len(plain_text) > snippet_chars:
-            snippet = plain_text[: max(0, snippet_chars - 1)].rstrip() + "…"
+        # 摘要展示时去掉 Markdown 链接里的长 URL，把宝贵的 200 字留给可读正文（完整正文仍保留原链接）
+        readable_preview = CONSECUTIVE_WHITESPACE_PATTERN.sub(
+            " ",
+            strip_markdown_links(plain_text),
+        ).strip()
+        if len(readable_preview) > snippet_chars:
+            snippet = readable_preview[: max(0, snippet_chars - 1)].rstrip() + "…"
         else:
-            snippet = plain_text
+            snippet = readable_preview
+
+        embedded_x_links = self.metadata.get("x_links")
+        x_link_count = len(embedded_x_links) if isinstance(embedded_x_links, list) else 0
 
         return CompactItem(
             id=self.id,
@@ -223,6 +238,7 @@ class NormalizedItem(BaseModel):
             comment_count=self.comment_count,
             has_content=bool(plain_text),
             content_chars=len(plain_text),
+            x_link_count=x_link_count,
             seen=seen,
             snippet=snippet,
         )

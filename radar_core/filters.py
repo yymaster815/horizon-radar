@@ -17,10 +17,11 @@ def convert_to_utc(timestamp: datetime) -> datetime:
 
 
 def build_searchable_text(item: NormalizedItem, include_comments: bool) -> str:
-    """拼接条目的可检索纯文本（标题、去 HTML 正文、作者、来源、标签及可选评论）。"""
+    """拼接条目的可检索纯文本（标题、去 HTML 正文、主链接、作者、来源、标签及可选评论）。"""
     text_segments = [
         item.title or "",
         strip_html(item.content),
+        item.url or "",
         item.author or "",
         item.source_name or "",
         " ".join(item.tags),

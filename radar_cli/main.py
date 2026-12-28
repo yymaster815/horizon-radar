@@ -541,10 +541,11 @@ def render_human_readable_output(view_key: str, data: dict[str, Any]) -> None:
         for item_index, item in enumerate(data["items"], 1):
             score_badge = f" ★{item['score']}" if item.get("score") is not None else ""
             comments_badge = f" 💬{item['comment_count']}" if item.get("comment_count") else ""
+            x_links_badge = f" [X:{item['x_link_count']}]" if item.get("x_link_count") else ""
             seen_badge = " [seen]" if item.get("seen") else ""
             print(
                 f"  {item_index:>2}. [{item['source_id']}] "
-                f"{item['title']}{score_badge}{comments_badge}{seen_badge}"
+                f"{item['title']}{score_badge}{comments_badge}{x_links_badge}{seen_badge}"
             )
             print(f"      id={item['id']} | {item['url']}")
             if item.get("snippet"):
